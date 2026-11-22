@@ -778,8 +778,11 @@ class LiveIngestWorker:
                 logger.warning(f"Auto-upload to YouTube Shorts failed: {e}")
                 yt_publish_info = {"status": "FAILED", "error": str(e)}
 
+        failed_gates = [g.gate_id for g in qc_res.hard_gates if not g.pass_]
+        err_msg = f"QC failed: gates={failed_gates}, fp_valid={is_valid} ({fp_reason})" if not (all_hard_pass and is_valid) else None
+
         return {
-            "status": "COMPLETED",
+            "status": "COMPLETED" if (all_hard_pass and is_valid) else "QC_FAILED",
             "trace_id": trace_id,
             "render_id": render_id,
             "filename": f"{render_id}.mp4",
@@ -788,6 +791,7 @@ class LiveIngestWorker:
             "duration_ms": render_meta["duration_ms"],
             "resolution": f"{render_meta['width']}x{render_meta['height']}",
             "qc_passed": all_hard_pass and is_valid,
+            "error": err_msg,
             "creator": creator_name,
             "title": ai_title,
             "hook": ai_hook,

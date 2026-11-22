@@ -1,0 +1,541 @@
+"""
+ViceDesk Autonomous Pipeline Feeder
+Runs on the local machine (residential IP) to guarantee 100% bypass of YouTube datacenter bot-checks.
+Processes curated high-retention GTA 6 moments, performs Whisper transcription + zero-flicker
+kinetic Roman-Hinglish subtitles, renders 1080p60 blur-fill masters, and deploys directly to
+Instagram Reels (@hritiksingh_8) at steady 15-20 minute intervals.
+"""
+import sys
+import os
+import time
+import json
+import re
+import urllib.request
+import urllib.parse
+from pathlib import Path
+from typing import Optional, Dict, Any, List, Set
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(line_buffering=True)
+
+# Workspace Root
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+# Load environment variables
+env_file = ROOT_DIR / ".env"
+if env_file.exists():
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.startswith("#"):
+            k, _, v = line.partition("=")
+            os.environ[k.strip()] = v.strip().strip('"')
+
+from src.ingest.live_worker import LiveIngestWorker
+from src.publishing.publishers import InstagramPublisher
+from src.detection.first_time_ledger import FirstTimeLedger
+from src.detection.youtube_scavenger import YouTubeScavenger
+
+RAILWAY_BASE_URL = os.environ.get("PRODUCTION_URL", "https://vice-desk-intelligence-production.up.railway.app")
+
+# Curated High-Retention Viral Queue (Prioritized by Manus Research & View Velocity)
+VIRAL_MOMENTS_QUEUE = [
+    {
+        "creator": "Onespot Gaming",
+        "category": "REAL_LIFE_VS_GTA6",
+        "headline": "Real Life Miami Vs GTA 6 Vice City 1-To-1 Graphics Comparison",
+        "stream_url": "https://www.youtube.com/watch?v=bNeva6nbk8s",
+        "section_range": "*00:00:15-00:01:25",
+        "viral_hook": "REAL MIAMI VS GTA 6 VICE CITY 🌴🏙️",
+        "caption": """REAL MIAMI VS GTA 6 VICE CITY (UNREAL 1:1 GRAPHICS) 🌴🏙️
+
+Side-by-side comparison of real-life Miami, Florida vs Rockstar's Vice City! Look at Lucia's apartment, Florida Keys bridge, and Ocean Drive! Rockstar literally scanned real streets down to individual palm trees! 🤯✨
+
+Kya GTA 6 ne gaming history ka sabse realistic map bana diya? 1 se 10 mein rate karo! 👇
+
+Source: Miami Real-World Mapping
+
+#GTA6 #GTAVI #ViceCity #RealLifeVsGTA6 #GTA6Graphics #Miami #GamingReels #ReelsViral #Shorts #RockstarGames #NextGenGaming""",
+        "lang": "en",
+    },
+    {
+        "creator": "Techno Gamerz",
+        "category": "TECHNO_GAMERZ_FIRST_DAY",
+        "headline": "Techno Gamerz First Day In Vice City - Unreal Car Driving Physics",
+        "stream_url": "https://www.youtube.com/watch?v=169ZzvPxvvM",
+        "section_range": "*00:08:00-00:09:10",
+        "viral_hook": "TECHNO GAMERZ FIRST DAY IN VICE CITY 🚗🔥",
+        "caption": """TECHNO GAMERZ FIRST DAY IN VICE CITY 🚗🔥
+
+Ujjwal bhai finally arrived in Vice City! Look at that initial cruise through downtown neon streets — the vehicle handling, tire grip, and atmospheric reflections on the asphalt are insane! 🏎️✨
+
+Kya GTA 6 ki car physics GTA 5 se 10x better hai? Comment mein batao! 👇
+
+Streamer: Techno Gamerz
+
+#GTA6 #TechnoGamerz #ViceCity #GTA6Physics #GTA6Cars #GamingReels #ReelsViral #Shorts #UjjwalGamer #GamingCommunity""",
+        "lang": "hi",
+    },
+    {
+        "creator": "Live Insaan",
+        "category": "LIVE_INSAAN_FIRST_REACTION",
+        "headline": "Live Insaan Shocked Seeing Next-Gen Vice City Graphics",
+        "stream_url": "https://www.youtube.com/watch?v=QjbepgVChIA",
+        "section_range": "*00:12:30-00:13:40",
+        "viral_hook": "LIVE INSAAN GTA 6 FIRST REACTION 🛑🤯",
+        "caption": """LIVE INSAAN GTA 6 FIRST REACTION 🛑🤯
+
+Nischay bhai couldn't believe his eyes when the Vice City skyline opened up! The hyper-realistic lighting, water shimmer, and NPC facial reactions left him speechless! Florida energy is unreal! 😂🔥
+
+Aapka GTA 6 dekh kar sabse pehla reaction kya tha? Comments mein batao! 👇
+
+Streamer: Live Insaan
+
+#GTA6 #LiveInsaan #TriggeredInsaan #GTA6Reaction #ViceCity #NextGenGaming #GamingReels #ReelsViral #Shorts""",
+        "lang": "hi",
+    },
+    {
+        "creator": "AS Gaming",
+        "category": "SUPERCAR_TOP_SPEED",
+        "headline": "First Fastest Exotic Supercar Highway Speed Test In GTA 6",
+        "stream_url": "https://www.youtube.com/watch?v=u1OGXGfOEI0",
+        "section_range": "*00:35:00-00:36:10",
+        "viral_hook": "FASTEST SUPERCAR IN GTA 6 (UNREAL SOUND) 🏎️🔊",
+        "caption": """FASTEST SUPERCAR IN GTA 6 (UNREAL SOUND) 🏎️🔊
+
+AS Gaming pushed Vice City's fastest hypercar to its absolute limit on the coastal freeway! The engine acoustics, doppler effect, and motion blur feel straight out of real life! 🏎️💨 The sound design is insane!
+
+Kya GTA 6 ka car audio Forza se bhi aage nikal gaya? Comment below! 👇
+
+Streamer: AS Gaming
+
+#GTA6 #ASGaming #GTA6Cars #Supercar #ViceCity #GTA6Sound #GamingReels #ReelsViral #Shorts""",
+        "lang": "hi",
+    },
+    {
+        "creator": "Kreek",
+        "category": "AIRPORT_JET_HEIST",
+        "headline": "First Attempt To Infiltrate Vice City Airport & Steal Jet",
+        "stream_url": "https://www.youtube.com/watch?v=dy-oCN2NxfA",
+        "section_range": "*03:19:45-03:20:55",
+        "viral_hook": "STEALING A JET IN GTA 6 (IMPOSSIBLE) ✈️🔥",
+        "caption": """STEALING A JET IN GTA 6 (IMPOSSIBLE) ✈️🔥
+
+Can you steal a commercial jet or military aircraft in GTA 6? Watch what happens when you breach the runway security perimeter at Vice City International! ✈️🤯 Surface-to-air missiles and military police swarm the runway!
+
+Is stealing a plane in GTA 6 harder than GTA 5? Let us know below! 👇
+
+Streamer: Kreek
+
+#GTA6 #Kreek #AirportHeist #ViceCity #StealJet #GTA6Physics #GTA6Planes #GamingReels #ReelsViral #Shorts""",
+        "lang": "en",
+    },
+    {
+        "creator": "MELOO",
+        "category": "EMOTIONAL_STORY_ENDING",
+        "headline": "GTA 6 Secret Good Ending: Jason & Lucia Both Survive Final Mission",
+        "stream_url": "https://www.youtube.com/watch?v=DYDz_cIgoAw",
+        "section_range": "*00:03:00-00:04:10",
+        "viral_hook": "GTA 6 SECRET EMOTIONAL ENDING 💔🥺",
+        "caption": """GTA 6 SECRET EMOTIONAL ENDING (52-HR FINALE) 💔🥺
+
+After 52 hours of non-stop marathon gameplay, this alternate ending scene left the entire gaming community emotional! Jason makes the ultimate choice and Lucia's reaction is heartbreaking! 😭🎬
+
+Did you expect this emotional story ending in GTA 6? Drop your reaction below! 👇
+
+Streamer: MELOO
+
+#GTA6 #GTAVI #GTA6Ending #LuciaJason #SadEnding #EmotionalGaming #GamingReels #ReelsViral #Shorts #RockstarGames""",
+        "lang": "en",
+    },
+    {
+        "creator": "CarryisLive",
+        "category": "GUN_STORE_HEIST",
+        "headline": "CarryMinati Robs Gun Store In GTA 6 - Clerk Reacts Realistically",
+        "stream_url": "https://www.youtube.com/watch?v=irNhWMG560k",
+        "section_range": "*00:08:30-00:09:40",
+        "viral_hook": "CARRYMINATI ROBS GUN STORE IN GTA 6 🔫😂",
+        "caption": """CARRYMINATI ROBS GUN STORE IN GTA 6 🔫😂
+
+Ajey bhai tried robbing an Ammu-Nation clerk in Vice City and NPC AI literally retaliated with a shotgun! The AI psychology and fear meter in GTA 6 are on another level! 🤯💥
+
+Watch till the end to see the clerk's counter-attack! 😂👇
+
+Streamer: CarryisLive (CarryMinati)
+
+#GTA6 #CarryMinati #CarryisLive #ViceCity #GTA6Heist #GamingReels #ReelsViral #Shorts #GamingCommunity""",
+        "lang": "hi",
+    },
+    {
+        "creator": "Mythpat",
+        "category": "5_STAR_POLICE_CHASE",
+        "headline": "Mythpat 5-Star Police Chase With SWAT Helicopters & Spike Strips",
+        "stream_url": "https://www.youtube.com/watch?v=LMbea5SozeM",
+        "section_range": "*00:05:00-00:06:10",
+        "viral_hook": "MYTHPAT 5-STAR WANTED CHASE IN GTA 6 🚁🔥",
+        "caption": """MYTHPAT 5-STAR WANTED CHASE IN GTA 6 🚁🔥
+
+Mythpat triggered maximum 5-star heat in downtown Vice City! Military roadblocks, tactical snipers, and high-speed interceptor cruisers swarmed him on the highway! 🚨😱
+
+Could you survive 5 stars in GTA 6? Comment your high score! 👇
+
+Streamer: Mythpat
+
+#GTA6 #Mythpat #GTA6Police #ViceCity #5StarWanted #GamingReels #ReelsViral #Shorts #GamingMemes""",
+        "lang": "hi",
+    },
+    {
+        "creator": "TGG",
+        "category": "DEEP_SEA_SHARK_ATTACK",
+        "headline": "TGG Goes Deep Sea Scuba Diving & Gets Attacked By Hammerhead Shark",
+        "stream_url": "https://www.youtube.com/watch?v=xMXp80Cntxw",
+        "section_range": "*00:04:30-00:05:40",
+        "viral_hook": "HAMMERHEAD SHARK AMBUSH IN GTA 6 🦈🌊",
+        "caption": """HAMMERHEAD SHARK AMBUSH IN GTA 6 🦈🌊
+
+The underwater marine life and water caustics in GTA 6 are terrifyingly realistic! Watch what happens when you swim too deep into the coral reef trenches off Vice Beach! 🦈😱
+
+Underwater physics 10/10 or terrifying? Comment below! 👇
+
+Streamer: TGG
+
+#GTA6 #TGG #ViceCity #GTA6Shark #UnderwaterPhysics #GamingReels #ReelsViral #Shorts #RockstarGames""",
+        "lang": "en",
+    },
+]
+
+
+def upload_video_to_public_host(video_path: Path) -> str:
+    """
+    Uploads the rendered master video to public CDN for Meta Graph API ingest.
+    Primary: High-Speed Direct CDN (uguu.se) with byte-range and video/mp4 headers.
+    Fallback: Railway Media Server.
+    Returns: direct public HTTP video URL.
+    """
+    import subprocess
+    print(f"[HOSTING] Uploading {video_path.name} to High-Speed Direct CDN...")
+    try:
+        cmd = ["curl.exe", "-s", "-F", f"files[]=@{video_path.resolve()}", "https://uguu.se/upload"]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if res.returncode == 0:
+            data = json.loads(res.stdout)
+            if data.get("success") and data.get("files"):
+                direct_url = data["files"][0]["url"].replace("\\/", "/")
+                print(f"[HOSTING] CDN Upload SUCCESS: {direct_url}")
+                return direct_url
+        print(f"[HOSTING] Primary CDN note: {res.stdout[:120]}")
+    except Exception as e:
+        print(f"[HOSTING] Primary CDN exception: {e}")
+
+    # Fallback to Railway Media Server
+    filename = video_path.name
+    railway_url = f"{RAILWAY_BASE_URL}/api/media/upload"
+    print(f"[HOSTING] Attempting upload to Railway Media Server: {railway_url}...")
+    try:
+        import requests
+        with open(video_path, "rb") as f:
+            resp = requests.post(
+                railway_url,
+                params={"filename": filename},
+                data=f,
+                headers={"Content-Type": "video/mp4"},
+                timeout=120
+            )
+        if resp.status_code == 200:
+            full_url = resp.json().get("full_url") or f"{RAILWAY_BASE_URL}/media/{filename}"
+            print(f"[HOSTING] Railway upload SUCCESS: {full_url}")
+            return full_url
+    except Exception as re:
+        print(f"[HOSTING] Railway fallback note: {re}")
+
+    raise RuntimeError("All public hosting uploads failed")
+
+
+def is_already_on_instagram(ig_pub: InstagramPublisher, hook: str, headline: str, creator: str) -> bool:
+    """
+    Checks recent reels on Instagram to strictly prevent duplicate publishes.
+    """
+    try:
+        recent = ig_pub.get_recent_reels(limit=30)
+        clean = lambda s: re.sub(r"[^\w\s]", " ", (s or "").lower()).strip()
+        stop = {
+            "gta", "gta6", "gtavi", "6", "5", "in", "is", "a", "the", "and", "or", "of", "to",
+            "first", "time", "with", "at", "for", "vice", "city", "gameplay", "graphics",
+            "unreal", "next", "gen", "level", "shorts", "reels", "video", "new", "vs", "live",
+            "reaction", "part"
+        }
+
+        h_words = set(clean(hook).split()) - stop
+        hl_words = set(clean(headline).split()) - stop
+        c_words = set(clean(creator).split()) - {"gaming", "plays", "islive"}
+
+        for r in recent:
+            c_cap = clean(r.get("caption") or "")
+            cap_words = set(c_cap.split())
+
+            # 1. Creator match + headline context match
+            if c_words and c_words.issubset(cap_words) and hl_words.intersection(cap_words):
+                return True
+
+            # 2. Strong hook overlap (>=3 distinctive words)
+            if len(h_words.intersection(cap_words)) >= 3:
+                return True
+
+            # 3. Strong headline overlap (>=4 distinctive words)
+            if len(hl_words.intersection(cap_words)) >= 4:
+                return True
+
+        return False
+    except Exception as e:
+        print(f"[DEDUP] Warning checking Instagram reels: {e}")
+        return False
+
+
+def run_pipeline_cycle(moment: Dict[str, Any], ig_pub: InstagramPublisher, worker: LiveIngestWorker, ledger: FirstTimeLedger) -> Optional[str]:
+    """
+    Executes a single end-to-end ingest -> edit -> render -> upload -> publish cycle.
+    Returns permalink if published, None otherwise.
+    """
+    creator = moment.get("creator", "Rockstar Games")
+    headline = moment.get("headline", "GTA 6 Gameplay")
+    hook = moment.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥"
+    url = moment.get("stream_url", "")
+    section = moment.get("section_range") or "*00:01:00-00:02:10"
+    caption = moment.get("caption")
+    event_id = moment.get("id")
+
+    if not caption or len(caption.strip()) < 20:
+        caption = f"""{hook}
+
+{headline} 🤯🔥
+
+Wait for the end and see what happens! Drop your thoughts in the comments below! 👇
+
+Streamer: {creator}
+
+#GTA6 #GTAVI #ViceCity #GTA6Gameplay #GamingReels #ReelsViral #Shorts #RockstarGames #NextGenGaming"""
+
+    print(f"\n" + "=" * 60)
+    print(f"[CYCLE] Processing: {headline} ({creator})")
+    print(f"        Section: {section} | URL: {url}")
+    print("=" * 60)
+
+    # 1. Deduplication check against live Instagram
+    if is_already_on_instagram(ig_pub, hook, headline, creator):
+        print(f"[SKIP] Event '{headline}' is already live on Instagram! Advancing queue.")
+        if event_id:
+            try:
+                ledger.update_event_status(event_id, "PUBLISHED", None)
+            except Exception:
+                pass
+        return None
+
+    # 2. Render vertical 9:16 master with zero-flicker subtitles
+    t0 = time.time()
+    print(f"[RENDER] Starting LiveIngestWorker for {creator}...")
+    res = worker.process_url_job(
+        url=url,
+        creator_name=creator,
+        game="GTA 6",
+        layout_mode="blur_fill",
+        section_range=section,
+        publish_to_youtube=False,
+        viral_hook=hook,
+        caption=caption,
+        title=f"{headline} #GTA6 #Shorts",
+    )
+
+    output_path = res.get("output_path")
+    if not res.get("qc_passed") or not output_path or not Path(output_path).exists():
+        print(f"[ERROR] Ingest/Render failed for {creator}: {res.get('error')}")
+        if event_id:
+            try:
+                ledger.update_event_status(event_id, "FAILED", None)
+            except Exception:
+                pass
+        return None
+
+    video_file = Path(output_path)
+    sz_mb = video_file.stat().st_size / (1024 * 1024)
+    print(f"[RENDER] Complete in {time.time()-t0:.1f}s! Master file: {video_file} ({sz_mb:.2f} MB)")
+
+    # 3. Host video on public CDN
+    print(f"[HOSTING] Uploading master video to CDN...")
+    public_url = upload_video_to_public_host(video_file)
+
+    # 4. Publish to Instagram Reels
+    print(f"[PUBLISH] Publishing to Instagram Reels (@{ig_pub.verify_credentials().get('username')})...")
+    account_id = os.environ.get("INSTAGRAM_ACCOUNT_ID", "17841467596649798")
+
+    container_id = ig_pub.create_reel_container(
+        video_url=public_url,
+        caption=caption,
+        account_ref=account_id
+    )
+    print(f"[PUBLISH] Reels container created: {container_id}")
+
+    print("[PUBLISH] Waiting for Meta media decoding...")
+    ig_pub.poll_container_status(container_id=container_id, max_attempts=30, delay_sec=8.0)
+    print("[PUBLISH] Container finished processing!")
+
+    pub_res = ig_pub.publish_container(container_id=container_id, account_ref=account_id)
+    media_id = pub_res.get("remote_id")
+    print(f"[PUBLISH] Published to Instagram! Media ID: {media_id}")
+
+    # Fetch permalink
+    time.sleep(3)
+    tok = ig_pub.access_token
+    p_url = f"https://graph.facebook.com/v19.0/{media_id}?fields=permalink,shortcode&access_token={tok}"
+    permalink = None
+    try:
+        req = urllib.request.Request(p_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            p_data = json.loads(r.read().decode())
+            permalink = p_data.get("permalink")
+    except Exception as pe:
+        permalink = f"https://www.instagram.com/reel/{media_id}/"
+
+    print(f"\n" + "*" * 60)
+    print(f"🎉 NEW REEL LIVE: {permalink}")
+    print(f"*" * 60)
+
+    # Record in ledger
+    if event_id:
+        try:
+            ledger.update_event_status(event_id, "PUBLISHED", output_path)
+        except Exception:
+            pass
+    else:
+        try:
+            ledger.register_discovered_event({
+                "creator": creator,
+                "event_category": moment.get("category", "VIRAL_MOMENT"),
+                "headline": headline,
+                "stream_url": url,
+                "section_range": section,
+                "viral_hook": hook,
+                "priority": 90,
+                "metadata_json": {"caption": caption, "media_id": media_id, "permalink": permalink}
+            })
+        except Exception as le:
+            pass
+
+    return permalink
+
+
+def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
+    """
+    Main loop for autonomous local feeding.
+    Runs 24/7 without stopping.
+    Prioritizes Supabase ledger -> Curated viral queue -> YouTube Scavenger.
+    """
+    print("=" * 60)
+    print("ViceDesk Autonomous Continuous Pipeline Feeder Starting...")
+    print(f"Target Account: @hritiksingh_8 | Interval: {interval_sec}s")
+    print("=" * 60)
+
+    worker = LiveIngestWorker()
+    ig_pub = InstagramPublisher()
+    ledger = FirstTimeLedger()
+    scavenger = YouTubeScavenger()
+
+    auth = ig_pub.verify_credentials()
+    if not auth.get("valid"):
+        print(f"[FATAL] Instagram authentication failed: {auth.get('message')}")
+        sys.exit(1)
+    print(f"[AUTH] Instagram connected: @{auth.get('username')}")
+
+    published_count = 0
+    cycle_index = 0
+    skipped_or_failed_items: Set[str] = set()
+
+    while True:
+        cycle_index += 1
+        moment = None
+
+        # 1. First priority: Check Supabase database backlog
+        try:
+            db_event = ledger.get_next_scheduled_event()
+            if db_event:
+                moment = {
+                    "id": db_event.get("id"),
+                    "creator": db_event.get("creator", "Rockstar Games"),
+                    "category": db_event.get("category", "VIRAL_MOMENT"),
+                    "headline": db_event.get("headline", "GTA 6 Gameplay"),
+                    "stream_url": db_event.get("stream_url", ""),
+                    "section_range": db_event.get("section_range") or "*00:01:00-00:02:10",
+                    "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
+                    "caption": (db_event.get("metadata") or {}).get("caption"),
+                }
+                print(f"[LEDGER] Retrieved high-priority event from database: {moment['headline']} ({moment['creator']})")
+        except Exception as de:
+            print(f"[LEDGER] Database query notice: {de}")
+
+        # 2. Second priority: Curated VIRAL_MOMENTS_QUEUE
+        if not moment:
+            for item in VIRAL_MOMENTS_QUEUE:
+                item_key = f"{item['creator']}:{item['stream_url']}:{item.get('section_range', '')}"
+                if item_key in skipped_or_failed_items:
+                    continue
+                if not is_already_on_instagram(ig_pub, item["viral_hook"], item["headline"], item["creator"]):
+                    moment = item
+                    break
+
+        # 3. Third priority: Autonomous YouTube Scavenger discovery
+        if not moment:
+            print("[SCAVENGER] Backlog exhausted. Scavenging new viral GTA 6 moments from YouTube...")
+            try:
+                scavenger.scavenge_and_queue_viral_moments(max_new_events=5)
+                time.sleep(3)
+                db_event = ledger.get_next_scheduled_event()
+                if db_event:
+                    moment = {
+                        "id": db_event.get("id"),
+                        "creator": db_event.get("creator", "Rockstar Games"),
+                        "category": db_event.get("category", "VIRAL_MOMENT"),
+                        "headline": db_event.get("headline", "GTA 6 Gameplay"),
+                        "stream_url": db_event.get("stream_url", ""),
+                        "section_range": db_event.get("section_range") or "*00:01:00-00:02:10",
+                        "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
+                        "caption": (db_event.get("metadata") or {}).get("caption"),
+                    }
+            except Exception as se:
+                print(f"[SCAVENGER] Scavenge notice: {se}")
+
+        if not moment:
+            print(f"[IDLE] No new moments ready. Sleeping 60s (Cycle {cycle_index})...")
+            time.sleep(60)
+            continue
+
+        try:
+            permalink = run_pipeline_cycle(moment, ig_pub, worker, ledger)
+            if permalink:
+                published_count += 1
+                print(f"[STATUS] Total reels published in this session: {published_count}")
+                if single_run:
+                    print("[EXIT] Single run requested. Exiting.")
+                    break
+                print(f"[PACING] Sleeping {interval_sec}s before next release to maintain high engagement...")
+                time.sleep(interval_sec)
+            else:
+                # If skipped because already on Instagram or QC failed, mark key so feeder advances
+                item_key = f"{moment.get('creator')}:{moment.get('stream_url')}:{moment.get('section_range', '')}"
+                skipped_or_failed_items.add(item_key)
+                print(f"[FEEDER] Advancing past '{moment.get('headline')}'. Evaluating next queued moment...")
+                time.sleep(5)
+        except Exception as e:
+            print(f"[ERROR] Cycle failed for {moment.get('headline')}: {e}")
+            import traceback
+            traceback.print_exc()
+            time.sleep(15)
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="ViceDesk Autonomous Feeder")
+    parser.add_argument("--single", action="store_true", help="Run a single moment and exit")
+    parser.add_argument("--interval", type=int, default=900, help="Interval between publishes in seconds (default: 900s / 15m)")
+    args = parser.parse_args()
+
+    run_continuous_feeder(single_run=args.single, interval_sec=args.interval)
