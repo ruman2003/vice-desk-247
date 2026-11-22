@@ -230,45 +230,72 @@ Streamer: TGG
 def upload_video_to_public_host(video_path: Path) -> str:
     """
     Uploads the rendered master video to public CDN for Meta Graph API ingest.
-    Primary: High-Speed Direct CDN (uguu.se) with byte-range and video/mp4 headers.
-    Fallback: Railway Media Server.
+    Uses native Python requests with automatic failover across multiple direct CDNs:
+      1. Uguu.se (Primary, fast byte-range video CDN)
+      2. TmpFiles.org (Secondary direct CDN)
+      3. Catbox.moe (Tertiary CDN)
+      4. Curl CLI fallback
     Returns: direct public HTTP video URL.
     """
+    import requests
+    import shutil
     import subprocess
+
     print(f"[HOSTING] Uploading {video_path.name} to High-Speed Direct CDN...")
+
+    # 1. Primary CDN: uguu.se
     try:
-        cmd = ["curl.exe", "-s", "-F", f"files[]=@{video_path.resolve()}", "https://uguu.se/upload"]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if res.returncode == 0:
-            data = json.loads(res.stdout)
+        with open(video_path, "rb") as f:
+            resp = requests.post("https://uguu.se/upload", files={"files[]": f}, timeout=120)
+        if resp.status_code == 200:
+            data = resp.json()
             if data.get("success") and data.get("files"):
                 direct_url = data["files"][0]["url"].replace("\\/", "/")
-                print(f"[HOSTING] CDN Upload SUCCESS: {direct_url}")
+                print(f"[HOSTING] Uguu CDN Upload SUCCESS: {direct_url}")
                 return direct_url
-        print(f"[HOSTING] Primary CDN note: {res.stdout[:120]}")
+        print(f"[HOSTING] Uguu status {resp.status_code}: {resp.text[:120]}")
     except Exception as e:
-        print(f"[HOSTING] Primary CDN exception: {e}")
+        print(f"[HOSTING] Uguu CDN note: {e}")
 
-    # Fallback to Railway Media Server
-    filename = video_path.name
-    railway_url = f"{RAILWAY_BASE_URL}/api/media/upload"
-    print(f"[HOSTING] Attempting upload to Railway Media Server: {railway_url}...")
+    # 2. Secondary CDN: tmpfiles.org
     try:
-        import requests
         with open(video_path, "rb") as f:
-            resp = requests.post(
-                railway_url,
-                params={"filename": filename},
-                data=f,
-                headers={"Content-Type": "video/mp4"},
-                timeout=120
-            )
+            resp = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": f}, timeout=120)
         if resp.status_code == 200:
-            full_url = resp.json().get("full_url") or f"{RAILWAY_BASE_URL}/media/{filename}"
-            print(f"[HOSTING] Railway upload SUCCESS: {full_url}")
-            return full_url
-    except Exception as re:
-        print(f"[HOSTING] Railway fallback note: {re}")
+            data = resp.json()
+            raw_url = data.get("data", {}).get("url")
+            if raw_url:
+                direct_url = raw_url.replace("tmpfiles.org/", "tmpfiles.org/dl/")
+                print(f"[HOSTING] TmpFiles CDN Upload SUCCESS: {direct_url}")
+                return direct_url
+    except Exception as te:
+        print(f"[HOSTING] TmpFiles CDN note: {te}")
+
+    # 3. Tertiary CDN: catbox.moe
+    try:
+        with open(video_path, "rb") as f:
+            resp = requests.post("https://catbox.moe/user/api.php", data={"reqtype": "fileupload"}, files={"fileToUpload": f}, timeout=120)
+        if resp.status_code == 200 and resp.text.startswith("http"):
+            direct_url = resp.text.strip()
+            print(f"[HOSTING] Catbox CDN Upload SUCCESS: {direct_url}")
+            return direct_url
+    except Exception as ce:
+        print(f"[HOSTING] Catbox CDN note: {ce}")
+
+    # 4. Fallback: Curl CLI (cross-platform Linux/Windows)
+    curl_bin = shutil.which("curl") or shutil.which("curl.exe")
+    if curl_bin:
+        try:
+            cmd = [curl_bin, "-s", "-F", f"files[]=@{video_path.resolve()}", "https://uguu.se/upload"]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            if res.returncode == 0:
+                data = json.loads(res.stdout)
+                if data.get("success") and data.get("files"):
+                    direct_url = data["files"][0]["url"].replace("\\/", "/")
+                    print(f"[HOSTING] CLI Curl Upload SUCCESS: {direct_url}")
+                    return direct_url
+        except Exception as cle:
+            print(f"[HOSTING] CLI Curl note: {cle}")
 
     raise RuntimeError("All public hosting uploads failed")
 
