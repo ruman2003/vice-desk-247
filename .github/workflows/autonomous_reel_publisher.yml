@@ -1,0 +1,62 @@
+name: ViceDesk 24/7 Autonomous Reel Publisher
+
+on:
+  schedule:
+    # 4 scheduled releases per day (8:30 AM, 1:30 PM, 6:30 PM, 10:30 PM IST / UTC times: 03:00, 08:00, 13:00, 17:00)
+    - cron: '0 3,8,13,17 * * *'
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Manual Trigger Reason'
+        required: false
+        default: 'On-demand high engagement reel release'
+
+concurrency:
+  group: reel-publishing
+  cancel-in-progress: false
+
+jobs:
+  publish-reel:
+    name: Ingest, Edit, Render & Publish Reel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install System Dependencies (FFmpeg + libass)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libass-dev
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Autonomous Reel Cycle
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_ACCOUNT_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+          INSTAGRAM_USERNAME: ${{ secrets.INSTAGRAM_USERNAME }}
+          GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
+          EXTRA_GROQ_SCOUT_KEY_1: ${{ secrets.EXTRA_GROQ_SCOUT_KEY_1 }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          YOUTUBE_COOKIES_BASE64: ${{ secrets.YOUTUBE_COOKIES_BASE64 }}
+          PUBLISH_DRAFT_ONLY: "false"
+        run: |
+          echo "Starting ViceDesk Cloud Pipeline Execution..."
+          python scripts/autonomous_feeder.py --single
+
+      - name: Ephemeral Workspace Cleanup
+        if: always()
+        run: |
+          echo "Wiping intermediate video fragments to guarantee 0MB storage footprint..."
+          rm -rf data/media/ingest/* data/rendered/* data/temp/*

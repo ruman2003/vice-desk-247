@@ -338,7 +338,7 @@ Streamer: {creator}
         url=url,
         creator_name=creator,
         game="GTA 6",
-        layout_mode="blur_fill",
+        layout_mode=moment.get("layout_mode", "blur_fill"),
         section_range=section,
         publish_to_youtube=False,
         viral_hook=hook,

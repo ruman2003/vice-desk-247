@@ -10,8 +10,16 @@ from src.db.models import Base
 
 # Engine configuration
 raw_db_url = settings.db_url
+# Ensure relative sqlite URLs resolve to project root
+if raw_db_url.startswith("sqlite:///"):
+    from pathlib import Path
+    path_str = raw_db_url[len("sqlite:///"):]
+    p = Path(path_str)
+    if not p.is_absolute():
+        root_dir = Path(__file__).resolve().parent.parent.parent
+        raw_db_url = f"sqlite:///{(root_dir / p).resolve()}"
 # Normalize URL prefix for psycopg2 driver (SQLAlchemy 2.x uses psycopg3 by default for postgresql://)
-if raw_db_url.startswith("postgres://"):
+elif raw_db_url.startswith("postgres://"):
     raw_db_url = raw_db_url.replace("postgres://", "postgresql+psycopg2://", 1)
 elif raw_db_url.startswith("postgresql://"):
     raw_db_url = raw_db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
