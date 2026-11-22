@@ -251,7 +251,7 @@ class LiveIngestWorker:
                 if has_pot_srv:
                     cmd_cookie_direct.extend(["--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"])
                 cmd_cookie_direct.extend([
-                    "--extractor-args", "youtube:player_client=android",
+                    "--extractor-args", "youtube:player_client=tv_embedded,mediaconnect,android_creator",
                     "--socket-timeout", "30",
                     "--sleep-interval", "1",
                     "--max-sleep-interval", "3",
@@ -325,7 +325,7 @@ class LiveIngestWorker:
                         cmd_native = [
                             self.ytdlp_bin,
                             "-4",
-                            "--extractor-args", "youtube:player_client=android",
+                            "--extractor-args", "youtube:player_client=tv_embedded,mediaconnect,android_creator",
                             "--sleep-interval", "2",
                             "--max-sleep-interval", "5",
                             "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best/18/bestvideo*",
@@ -386,7 +386,7 @@ class LiveIngestWorker:
                         cmd_direct = [
                             self.ytdlp_bin,
                             "-4",
-                            "--extractor-args", "youtube:player_client=android",
+                            "--extractor-args", "youtube:player_client=tv_embedded,mediaconnect,android_creator",
                             "--sleep-interval", "2",
                             "--max-sleep-interval", "5",
                             "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best/18/bestvideo*",
@@ -427,7 +427,7 @@ class LiveIngestWorker:
                     cmd_g = [
                         self.ytdlp_bin,
                         "-4",
-                        "--extractor-args", "youtube:player_client=android",
+                        "--extractor-args", "youtube:player_client=tv_embedded,mediaconnect,android_creator",
                         "--proxy", current_proxy,
                         "--sleep-interval", "2",
                         "--max-sleep-interval", "5",
