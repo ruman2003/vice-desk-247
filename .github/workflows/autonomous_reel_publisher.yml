@@ -19,11 +19,16 @@ jobs:
   publish-reel:
     name: Ingest, Edit, Render & Publish Reel
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Set up Cloudflare WARP (Residential Consumer Egress)
+        uses: viperadnan-git/setup-warp@v1
+        with:
+          mode: client
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -36,10 +41,24 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg libass-dev
 
+      - name: Install Latest Standalone yt-dlp Binary
+        run: |
+          sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
+          sudo chmod a+rx /usr/local/bin/yt-dlp
+          /usr/local/bin/yt-dlp --version
+
       - name: Install Python Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Restore Residential YouTube Cookies
+        env:
+          YOUTUBE_COOKIES_BASE64: ${{ secrets.YOUTUBE_COOKIES_BASE64 }}
+        run: |
+          mkdir -p data /tmp
+          python3 -c "import os, base64, re; raw = os.getenv('YOUTUBE_COOKIES_BASE64', ''); clean = re.sub(r'[^A-Za-z0-9+/=]', '', raw); data = base64.b64decode(clean) if clean else b''; text = data.decode('utf-8', errors='ignore'); open('data/youtube_cookies.txt', 'w', encoding='utf-8').write(text); open('/tmp/youtube_cookies.txt', 'w', encoding='utf-8').write(text); print(f'Successfully restored cookies: {len(text)} bytes')"
+          chmod 600 data/youtube_cookies.txt /tmp/youtube_cookies.txt || true
 
       - name: Run Autonomous Reel Cycle
         env:
@@ -59,4 +78,4 @@ jobs:
         if: always()
         run: |
           echo "Wiping intermediate video fragments to guarantee 0MB storage footprint..."
-          rm -rf data/media/ingest/* data/rendered/* data/temp/*
+          rm -rf data/media/ingest/* data/rendered/* data/temp/* data/*.mp4
