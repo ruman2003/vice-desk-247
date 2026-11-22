@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     lufs_tolerance: float = 2.0         # Target range: [-16.0, -12.0]
     max_true_peak_dbtp: float = -1.0
     max_black_frame_duration_ms: int = 1500
-    max_freeze_duration_ms: int = 6000
+    max_freeze_duration_ms: int = 15000  # 15s tolerance for cinematic dialogue cutscenes
     max_repair_revisions: int = 2
     
     # Rights & Publishing
