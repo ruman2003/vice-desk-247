@@ -247,8 +247,8 @@ Streamer: Typical Gamer
         "creator": "Destin",
         "category": "DYNAMIC_WEATHER_HURRICANE",
         "headline": "Tropical Hurricane & Volumetric Rain Storm In GTA 6",
-        "stream_url": "https://www.youtube.com/watch?v=sOugWvX988U",
-        "section_range": "*00:04:15-00:05:25",
+        "stream_url": "https://www.youtube.com/watch?v=SJtQRxbFvFg",
+        "section_range": "*02:50:15-02:51:25",
         "viral_hook": "GTA 6 HURRICANE WEATHER IS INSANE ⛈️🌪️",
         "caption": """GTA 6 HURRICANE WEATHER IS INSANE ⛈️🌪️
 
