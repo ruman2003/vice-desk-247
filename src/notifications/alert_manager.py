@@ -19,7 +19,21 @@ from pathlib import Path
 
 PROJECT_NAME = "फर्स्ट सक्सेसफुल प्रोजेक्ट"
 PROJECT_IDENTIFIER = "First-Successful-Project-ViceDesk-247"
-DEFAULT_RECIPIENT = "rudrapratapyaduwanshi2.0@gmail.com"
+DEFAULT_RECIPIENT = "rudrapratapofficial2.0@gmail.com"
+
+def _load_env_if_needed():
+    """Ensures environment variables from root .env are loaded."""
+    env_file = Path(__file__).resolve().parent.parent.parent / ".env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, _, v = line.partition("=")
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+
+_load_env_if_needed()
 
 @dataclass
 class AnomalyAlert:
