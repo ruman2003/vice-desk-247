@@ -1,0 +1,55 @@
+name: First Successful Project - Hourly Supervisor Watchdog
+
+on:
+  schedule:
+    # Runs every hour at minute 47 to monitor system health and detect any publishing stall > 2 hours
+    - cron: '47 * * * *'
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 'Manual Trigger Reason'
+        required: false
+        default: 'Manual System Health & Stall Check'
+
+concurrency:
+  group: supervisor-watchdog
+  cancel-in-progress: true
+
+jobs:
+  audit-pipeline:
+    name: Hourly Health & Pipeline Stall Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          pip install --upgrade pip
+          pip install requests psycopg2-binary sqlalchemy pyyaml
+
+      - name: Run Hourly Supervisor Watchdog
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_ACCOUNT_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+          INSTAGRAM_USERNAME: ${{ secrets.INSTAGRAM_USERNAME }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL || 'rudrapratapofficial2.0@gmail.com' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/hourly_watchdog.py

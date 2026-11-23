@@ -2,8 +2,8 @@ name: ViceDesk 24/7 Autonomous Reel Publisher
 
 on:
   schedule:
-    # 12 automated releases per day (every 2 hours at minute 17 to bypass top-of-hour congestion)
-    - cron: '17 */2 * * *'
+    # 24 automated releases per day (every hour at minute 15 to bypass top-of-hour congestion)
+    - cron: '15 * * * *'
   workflow_dispatch:
     inputs:
       reason:
