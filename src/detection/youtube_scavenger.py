@@ -67,7 +67,7 @@ class YouTubeScavenger:
             self.ytdlp_bin,
             f"ytsearch{limit}:{query}",
             "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416",
-            "--extractor-args", "youtube:player_client=tv_embedded,mediaconnect,android_creator",
+            "--extractor-args", "youtube:player_client=android",
             "--dump-json",
             "--flat-playlist",
             "--no-warnings",
