@@ -435,7 +435,7 @@ Streamer: {creator}
         game="GTA 6",
         layout_mode=moment.get("layout_mode", "blur_fill"),
         section_range=section,
-        publish_to_youtube=False,
+        publish_to_youtube=os.getenv("PUBLISH_TO_YOUTUBE", "true").lower() in ("true", "1", "yes"),
         viral_hook=hook,
         caption=caption,
         title=f"{headline} #GTA6 #Shorts",
@@ -496,6 +496,22 @@ Streamer: {creator}
     print(f"\n" + "*" * 60)
     print(f"🎉 NEW REEL LIVE: {permalink}")
     print(f"*" * 60)
+
+    # Check YouTube upload status
+    yt_info = res.get("youtube_publish")
+    if yt_info and yt_info.get("video_url"):
+        print(f"🎬 NEW YOUTUBE SHORT LIVE: {yt_info.get('video_url')}")
+
+    # Check and publish to Instagram Stories for top viral moments
+    if moment.get("priority", 0) >= 90 or moment.get("share_to_story", True):
+        try:
+            print(f"[STORY] Sharing top-tier edit to Instagram Stories...")
+            story_cid = ig_pub.create_story_container(video_url=public_url, account_ref=account_id)
+            ig_pub.poll_container_status(container_id=story_cid, max_attempts=15, delay_sec=6.0)
+            story_res = ig_pub.publish_container(container_id=story_cid, account_ref=account_id)
+            print(f"📸 NEW INSTAGRAM STORY LIVE! Media ID: {story_res.get('remote_id')}")
+        except Exception as se:
+            print(f"[STORY] Story publish notice (non-fatal): {se}")
 
     # Record in ledger
     if event_id:

@@ -416,6 +416,35 @@ class InstagramPublisher:
                 raise TokenInvalidError("Instagram access token has expired or is invalid (Error 190).")
             raise PublishingError(f"Failed to create Instagram Reels container: {err_body}")
 
+    def create_story_container(self, video_url: str, account_ref: str) -> str:
+        """
+        Creates an Instagram Story container for top viral gameplay edits.
+        """
+        if self.dry_run:
+            return f"ig-story-container-{uuid.uuid4().hex[:12]}"
+
+        target_acc = self.account_id or account_ref
+        url = f"{self.base_url}/{target_acc}/media"
+        payload = urllib.parse.urlencode({
+            "media_type": "STORIES",
+            "video_url": video_url,
+            "access_token": self.access_token,
+        }).encode("utf-8")
+
+        try:
+            req = urllib.request.Request(url, data=payload, method="POST")
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                container_id = data.get("id")
+                if not container_id:
+                    raise PublishingError(f"No container id in Meta Story response: {data}")
+                return container_id
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8")
+            if "190" in err_body:
+                raise TokenInvalidError("Instagram access token has expired or is invalid (Error 190).")
+            raise PublishingError(f"Failed to create Instagram Story container: {err_body}")
+
     def poll_container_status(self, container_id: str, max_attempts: int = 15, delay_sec: float = 8.0) -> str:
         """
         Step 2: Polls container status until FINISHED or ERROR.
