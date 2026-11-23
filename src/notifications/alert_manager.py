@@ -85,9 +85,12 @@ class FirstSuccessfulProjectAlertManager:
 
         details_dict = details or {}
 
-        subject = f"[{self.project_name}] Anomaly Alert: {topic}"
+        # Ensure clean subject line without bracketed tags
+        clean_topic = re.sub(r'[\(\[\{].*?[\)\]\}]', '', topic).strip()
+        clean_topic = re.sub(r'\s+', ' ', clean_topic)
+        subject = f"[{self.project_name}] Anomaly Alert: {clean_topic}"
 
-        # Clean English incident report body
+        # Clean English incident report body with prominent Root Cause section
         body_lines = [
             f"============================================================",
             f"🚨 {self.project_name.upper()} - INCIDENT ANOMALY REPORT",
@@ -100,9 +103,9 @@ class FirstSuccessfulProjectAlertManager:
             f"Target Account (YouTube): Shorts Auto-Publisher",
             f"",
             f"------------------------------------------------------------",
-            f"INCIDENT SUMMARY / WHY THE PROCESS STOPPED:",
+            f"EXACT ROOT CAUSE / WHY THE PROCESS STOPPED:",
             f"------------------------------------------------------------",
-            f"{error_message}",
+            f"FAILURE REASON: {error_message}",
             f"",
         ]
 

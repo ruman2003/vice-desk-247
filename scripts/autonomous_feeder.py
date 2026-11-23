@@ -696,8 +696,9 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
             if single_run:
                 print("[EXIT] Stopping on exception in single run mode.")
                 if published_count == 0:
+                    creator_tag = moment.get('creator') if moment else 'Unknown'
                     alert_mgr.send_failure_alert(
-                        topic=f"Pipeline Crash / Exception ({moment.get('creator') if moment else 'Unknown'})",
+                        topic=f"Pipeline Exception - {creator_tag}",
                         error_message=f"Unhandled exception during autonomous reel cycle: {str(e)}",
                         details={
                             "creator": moment.get("creator") if moment else "",
