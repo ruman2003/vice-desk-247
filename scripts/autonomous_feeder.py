@@ -225,6 +225,96 @@ Streamer: TGG
 #GTA6 #TGG #ViceCity #GTA6Shark #UnderwaterPhysics #GamingReels #ReelsViral #Shorts #RockstarGames""",
         "lang": "en",
     },
+    {
+        "creator": "Typical Gamer",
+        "category": "CAR_PHYSICS_TIRE_BLOWOUT",
+        "headline": "First Tire Blowout & Rim Grinding Physics In GTA 6",
+        "stream_url": "https://www.youtube.com/watch?v=3QjXNSf6keg",
+        "section_range": "*00:05:30-00:06:40",
+        "viral_hook": "GTA 6 TIRE BLOWOUT PHYSICS 🚗💥",
+        "caption": """GTA 6 TIRE BLOWOUT PHYSICS 🚗💥
+
+Typical Gamer tests the hyper-realistic wheel damage and spark ballistics when driving on bare metal rims in Vice City! The dynamic suspension physics and surface friction are astonishing! 🤯✨
+
+GTA 6 vehicle physics vs real life — what do you rate it? 👇
+
+Streamer: Typical Gamer
+
+#GTA6 #GTAVI #TypicalGamer #ViceCity #CarPhysics #GamingReels #ReelsViral #Shorts #GamingCommunity""",
+        "lang": "en",
+    },
+    {
+        "creator": "Destin",
+        "category": "DYNAMIC_WEATHER_HURRICANE",
+        "headline": "Tropical Hurricane & Volumetric Rain Storm In GTA 6",
+        "stream_url": "https://www.youtube.com/watch?v=sOugWvX988U",
+        "section_range": "*00:04:15-00:05:25",
+        "viral_hook": "GTA 6 HURRICANE WEATHER IS INSANE ⛈️🌪️",
+        "caption": """GTA 6 HURRICANE WEATHER IS INSANE ⛈️🌪️
+
+Volumetric clouds, realistic tree deformation, and hurricane gusts flooding the neon streets of Ocean Drive! Rockstar built an entirely dynamic atmospheric weather system! 🌴🌊
+
+Have you ever seen storm physics this realistic in gaming? Drop your thoughts! 👇
+
+Streamer: Destin
+
+#GTA6 #Destin #GTA6Weather #Hurricane #ViceCity #GamingReels #ReelsViral #Shorts #RockstarGames""",
+        "lang": "en",
+    },
+    {
+        "creator": "Dattrax Plays",
+        "category": "SUPERYACHT_HEIST",
+        "headline": "Stealing Multimillion Dollar Superyacht In GTA 6 Vice City",
+        "stream_url": "https://www.youtube.com/watch?v=isL0EoUff1A",
+        "section_range": "*00:07:00-00:08:10",
+        "viral_hook": "STEALING A SUPERYACHT IN GTA 6 🛥️💰",
+        "caption": """STEALING A SUPERYACHT IN GTA 6 🛥️💰
+
+Dattrax bhai snuck onto a luxury private yacht docked off Vice Beach, hijacked it, and triggered an intense maritime coast guard pursuit! 🚤🌊
+
+GTA 6 water physics aur luxury yachts dekh ke maza aa gaya! Comment karo! 👇
+
+Streamer: Dattrax Plays
+
+#GTA6 #Dattrax #ViceCity #GTA6Yacht #Superyacht #GamingReels #ReelsViral #Shorts #HindiGaming""",
+        "lang": "hi",
+    },
+    {
+        "creator": "Ducky Reloaded",
+        "category": "DAY1_RAGDOLL_PHYSICS",
+        "headline": "Insane Day-1 Ragdoll Physics In GTA 6",
+        "stream_url": "https://www.youtube.com/watch?v=XuYm5c0Xfs4",
+        "section_range": "*00:03:40-00:04:50",
+        "viral_hook": "GTA 6 RAGDOLL PHYSICS ARE WILD 😂💀",
+        "caption": """GTA 6 RAGDOLL PHYSICS ARE WILD 😂💀
+
+The Euphoria ragdoll engine in GTA 6 is pure chaos! Watch what happens during this high-speed bicycle collision into a beachside railing! 🚴‍♂️💥
+
+Best ragdoll reaction ever? Rate 1-10 below! 👇
+
+Streamer: Ducky Reloaded
+
+#GTA6 #DuckyReloaded #GTA6Memes #Ragdoll #ViceCity #GamingReels #ReelsViral #Shorts #GamingMemes""",
+        "lang": "en",
+    },
+    {
+        "creator": "8bit Goldy",
+        "category": "NIGHTCLUB_VIP_EXPERIENCE",
+        "headline": "Underground Vice City Nightclub VIP Entrance in GTA 6",
+        "stream_url": "https://www.youtube.com/watch?v=NdR6owrFWvA",
+        "section_range": "*00:06:20-00:07:30",
+        "viral_hook": "VICE CITY UNDERGROUND CLUB IN GTA 6 🪩✨",
+        "caption": """VICE CITY UNDERGROUND CLUB IN GTA 6 🪩✨
+
+Goldy bhai entered the underground VIP club in downtown Vice City! The dynamic neon lighting, crowd AI density, and acoustic reverberation are unbelievable! 🎧💃
+
+Vice City ki nightlife vibe kaisi lagi? Comment mein batao! 👇
+
+Streamer: 8bit Goldy
+
+#GTA6 #8bitGoldy #ViceCity #GTA6Nightlife #GamingReels #ReelsViral #Shorts #GoldyHindiGaming""",
+        "lang": "hi",
+    },
 ]
 
 
@@ -419,6 +509,7 @@ Streamer: {creator}
     # 1. Deduplication check against live Instagram
     if is_already_on_instagram(ig_pub, hook, headline, creator):
         print(f"[SKIP] Event '{headline}' is already live on Instagram! Advancing queue.")
+        moment["_is_duplicate"] = True
         if event_id:
             try:
                 ledger.update_event_status(event_id, "PUBLISHED", None)
@@ -575,34 +666,55 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
 
     published_count = 0
     cycle_index = 0
-    single_run_attempts = 0
+    render_attempts = 0
+    total_evaluations = 0
+    MAX_RENDER_ATTEMPTS = 3
+    MAX_EVALUATIONS = 25
     skipped_or_failed_items: Set[str] = set()
 
     while True:
         cycle_index += 1
+        total_evaluations += 1
         moment = None
 
-        if single_run:
-            single_run_attempts += 1
-            if single_run_attempts > 3:
-                print(f"[EXIT] Single run candidate limit reached ({single_run_attempts-1} evaluated). Exiting runner cleanly.")
-                break
+        if single_run and total_evaluations > MAX_EVALUATIONS:
+            print(f"[EXIT] Single run candidate evaluation limit reached ({total_evaluations-1} evaluated).")
+            if published_count == 0:
+                alert_mgr.send_failure_alert(
+                    topic="No Candidate Available in Cloud Run",
+                    error_message=f"The autonomous pipeline evaluated {total_evaluations-1} candidates but none could be published.",
+                    details={"evaluations": total_evaluations, "failure_log": failure_log}
+                )
+                sys.exit(1)
+            break
 
         # 1. First priority: Check Supabase database backlog
         try:
             db_event = ledger.get_next_scheduled_event()
             if db_event:
-                moment = {
-                    "id": db_event.get("id"),
-                    "creator": db_event.get("creator", "Rockstar Games"),
-                    "category": db_event.get("category", "VIRAL_MOMENT"),
-                    "headline": db_event.get("headline", "GTA 6 Gameplay"),
-                    "stream_url": db_event.get("stream_url", ""),
-                    "section_range": db_event.get("section_range") or "*00:01:00-00:02:10",
-                    "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
-                    "caption": (db_event.get("metadata") or {}).get("caption"),
-                }
-                print(f"[LEDGER] Retrieved high-priority event from database: {moment['headline']} ({moment['creator']})")
+                item_key = f"{db_event.get('creator')}:{db_event.get('stream_url')}:{db_event.get('section_range', '')}"
+                if item_key in skipped_or_failed_items:
+                    db_event = None
+                elif is_already_on_instagram(ig_pub, db_event.get("viral_hook", ""), db_event.get("headline", ""), db_event.get("creator", "")):
+                    print(f"[SKIP] DB Event '{db_event.get('headline')}' is already on Instagram! Marking PUBLISHED in ledger.")
+                    try:
+                        ledger.update_event_status(db_event["id"], "PUBLISHED", None)
+                    except Exception:
+                        pass
+                    skipped_or_failed_items.add(item_key)
+                    db_event = None
+                else:
+                    moment = {
+                        "id": db_event.get("id"),
+                        "creator": db_event.get("creator", "Rockstar Games"),
+                        "category": db_event.get("category", "VIRAL_MOMENT"),
+                        "headline": db_event.get("headline", "GTA 6 Gameplay"),
+                        "stream_url": db_event.get("stream_url", ""),
+                        "section_range": db_event.get("section_range") or "*00:01:00-00:02:10",
+                        "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
+                        "caption": (db_event.get("metadata") or {}).get("caption"),
+                    }
+                    print(f"[LEDGER] Retrieved high-priority event from database: {moment['headline']} ({moment['creator']})")
         except Exception as de:
             print(f"[LEDGER] Database query notice: {de}")
 
@@ -615,25 +727,29 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
                 if not is_already_on_instagram(ig_pub, item["viral_hook"], item["headline"], item["creator"]):
                     moment = item
                     break
+                else:
+                    skipped_or_failed_items.add(item_key)
 
         # 3. Third priority: Autonomous YouTube Scavenger discovery
         if not moment:
             print("[SCAVENGER] Backlog exhausted. Scavenging new viral GTA 6 moments from YouTube...")
             try:
-                scavenger.scavenge_and_queue_viral_moments(max_new_events=5)
-                time.sleep(3)
+                scavenger.scavenge_and_queue_viral_moments(max_new_events=8)
+                time.sleep(2)
                 db_event = ledger.get_next_scheduled_event()
                 if db_event:
-                    moment = {
-                        "id": db_event.get("id"),
-                        "creator": db_event.get("creator", "Rockstar Games"),
-                        "category": db_event.get("category", "VIRAL_MOMENT"),
-                        "headline": db_event.get("headline", "GTA 6 Gameplay"),
-                        "stream_url": db_event.get("stream_url", ""),
-                        "section_range": db_event.get("section_range") or "*00:01:00-00:02:10",
-                        "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
-                        "caption": (db_event.get("metadata") or {}).get("caption"),
-                    }
+                    item_key = f"{db_event.get('creator')}:{db_event.get('stream_url')}:{db_event.get('section_range', '')}"
+                    if item_key not in skipped_or_failed_items and not is_already_on_instagram(ig_pub, db_event.get("viral_hook", ""), db_event.get("headline", ""), db_event.get("creator", "")):
+                        moment = {
+                            "id": db_event.get("id"),
+                            "creator": db_event.get("creator", "Rockstar Games"),
+                            "category": db_event.get("category", "VIRAL_MOMENT"),
+                            "headline": db_event.get("headline", "GTA 6 Gameplay"),
+                            "stream_url": db_event.get("stream_url", ""),
+                            "section_range": db_event.get("section_range") or "*00:01:00-00:02:10",
+                            "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
+                            "caption": (db_event.get("metadata") or {}).get("caption"),
+                        }
             except Exception as se:
                 print(f"[SCAVENGER] Scavenge notice: {se}")
 
@@ -642,9 +758,9 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
                 print("[EXIT] All candidate moments evaluated or already live on Instagram.")
                 if published_count == 0:
                     alert_mgr.send_failure_alert(
-                        topic="No Candidate Available in Cloud Run",
-                        error_message="The autonomous pipeline evaluated candidate moments but could not find or process any eligible GTA 6 reel in this slot.",
-                        details={"evaluated_attempts": single_run_attempts, "failure_log": failure_log}
+                        topic="No Unposted Candidate Available in Cloud Run",
+                        error_message="The autonomous pipeline checked all candidates and database events but all are either already published or unavailable.",
+                        details={"total_evaluations": total_evaluations, "failure_log": failure_log}
                     )
                     sys.exit(1)
                 break
@@ -663,27 +779,31 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
                 print(f"[PACING] Sleeping {interval_sec}s before next release to maintain high engagement...")
                 time.sleep(interval_sec)
             else:
-                # If skipped because already on Instagram or QC failed, mark key so feeder advances
+                # If skipped or QC failed, mark key so feeder advances
                 item_key = f"{moment.get('creator')}:{moment.get('stream_url')}:{moment.get('section_range', '')}"
                 skipped_or_failed_items.add(item_key)
-                last_err = moment.get("_last_error", "QC failed, video unavailable, or already on Instagram")
-                failure_log.append({
-                    "creator": moment.get("creator"),
-                    "headline": moment.get("headline"),
-                    "reason": last_err
-                })
-                print(f"[FEEDER] Advancing past '{moment.get('headline')}'. Reason: {last_err}. Evaluating next queued moment...")
-                if single_run and single_run_attempts >= 3:
-                    print(f"[EXIT] Single run evaluated {single_run_attempts} candidates without publishing.")
-                    if published_count == 0:
-                        alert_mgr.send_failure_alert(
-                            topic="Candidate Limit Reached Without Publishing",
-                            error_message=f"The pipeline evaluated {single_run_attempts} candidate moments in this slot, but none could be published to Instagram.",
-                            details={"failure_log": failure_log}
-                        )
-                        sys.exit(1)
-                    break
-                time.sleep(3)
+                if moment.get("_is_duplicate"):
+                    print(f"[FEEDER] Marked duplicate past '{moment.get('headline')}'. Evaluating next moment...")
+                else:
+                    render_attempts += 1
+                    last_err = moment.get("_last_error", "QC failed, video unavailable, or rendering error")
+                    failure_log.append({
+                        "creator": moment.get("creator"),
+                        "headline": moment.get("headline"),
+                        "reason": last_err
+                    })
+                    print(f"[FEEDER] Advancing past '{moment.get('headline')}'. Reason: {last_err}. Evaluating next queued moment...")
+                    if single_run and render_attempts >= MAX_RENDER_ATTEMPTS:
+                        print(f"[EXIT] Single run attempted {render_attempts} renders without successful publishing.")
+                        if published_count == 0:
+                            alert_mgr.send_failure_alert(
+                                topic="Rendering Attempts Exceeded Without Publishing",
+                                error_message=f"The pipeline attempted {render_attempts} video renders in this slot, but none passed QC or published successfully.",
+                                details={"failure_log": failure_log}
+                            )
+                            sys.exit(1)
+                        break
+                time.sleep(2)
         except Exception as e:
             print(f"[ERROR] Cycle failed for {moment.get('headline')}: {e}")
             import traceback
