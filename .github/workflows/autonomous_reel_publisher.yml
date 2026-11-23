@@ -20,6 +20,9 @@ jobs:
     name: Ingest, Edit, Render & Publish Reel
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
 
     steps:
       - name: Checkout Repository
@@ -71,6 +74,12 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           YOUTUBE_COOKIES_BASE64: ${{ secrets.YOUTUBE_COOKIES_BASE64 }}
           PUBLISH_DRAFT_ONLY: "false"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL || 'rudrapratapyaduwanshi2.0@gmail.com' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
         run: |
           echo "Starting ViceDesk Cloud Pipeline Execution..."
           python scripts/autonomous_feeder.py --single
@@ -80,3 +89,31 @@ jobs:
         run: |
           echo "Wiping intermediate video fragments to guarantee 0MB storage footprint..."
           rm -rf data/media/ingest/* data/rendered/* data/temp/* data/*.mp4
+
+      - name: Dispatch Anomaly Alert on Pipeline Failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL || 'rudrapratapyaduwanshi2.0@gmail.com' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          RUN_ID: ${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "Pipeline encountered an unhandled error or timed out. Triggering 'फर्स्ट सक्सेसफुल प्रोजेक्ट' Alert Dispatcher..."
+          python -c "
+          from src.notifications.alert_manager import FirstSuccessfulProjectAlertManager
+          mgr = FirstSuccessfulProjectAlertManager()
+          mgr.send_failure_alert(
+              topic='Workflow Failure in Cloud Runner',
+              error_message='The ViceDesk autonomous reel publisher workflow failed or timed out during cloud execution.',
+              details={
+                  'run_id': '${{ env.RUN_ID }}',
+                  'run_url': '${{ env.SERVER_URL }}/${{ env.REPO }}/actions/runs/${{ env.RUN_ID }}',
+                  'trigger': '${{ github.event_name }}'
+              }
+          )
+          "

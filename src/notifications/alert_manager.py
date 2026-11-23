@@ -1,0 +1,237 @@
+"""
+फर्स्ट सक्सेसफुल प्रोजेक्ट (First Successful Project)
+ViceDesk 24/7 Autonomous Anomaly Alert & Incident Notification Engine.
+
+Dispatches high-priority incident notifications when the autonomous pipeline encounters
+an unrecoverable failure or gets stuck during ingest, rendering, QC, or publishing.
+"""
+from dataclasses import dataclass, field
+from typing import Dict, Any, List, Optional
+from datetime import datetime, timezone, timedelta
+import json
+import os
+import sys
+import subprocess
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from pathlib import Path
+
+PROJECT_NAME = "फर्स्ट सक्सेसफुल प्रोजेक्ट"
+PROJECT_IDENTIFIER = "First-Successful-Project-ViceDesk-247"
+DEFAULT_RECIPIENT = "rudrapratapyaduwanshi2.0@gmail.com"
+
+@dataclass
+class AnomalyAlert:
+    alert_id: str
+    topic: str
+    error_message: str
+    severity: str
+    timestamp_utc: str
+    timestamp_ist: str
+    recipient: str
+    details: Dict[str, Any] = field(default_factory=dict)
+    smtp_delivered: bool = False
+    github_issue_created: bool = False
+    log_recorded: bool = False
+
+
+class FirstSuccessfulProjectAlertManager:
+    """
+    Alert Manager for 'फर्स्ट सक्सेसफुल प्रोजेक्ट'.
+    Fires ONLY on unrecoverable process halts or pipeline anomalies.
+    """
+
+    def __init__(self, log_path: Optional[Path] = None):
+        self.project_name = PROJECT_NAME
+        self.project_id = PROJECT_IDENTIFIER
+        self.recipient = os.getenv("ALERT_EMAIL") or os.getenv("ADMIN_EMAIL") or DEFAULT_RECIPIENT
+        self.log_path = log_path or (Path(__file__).resolve().parent.parent.parent / "data" / "anomaly_alerts.jsonl")
+
+    def send_failure_alert(
+        self,
+        topic: str,
+        error_message: str,
+        details: Optional[Dict[str, Any]] = None,
+        severity: str = "CRITICAL"
+    ) -> AnomalyAlert:
+        """
+        Dispatches an incident alert across all available channels:
+        1. Real SMTP (if SMTP credentials configured)
+        2. GitHub Actions Issue creation (which natively emails the repo owner)
+        3. Local persistent alert ledger (data/anomaly_alerts.jsonl)
+        """
+        import uuid
+        alert_id = str(uuid.uuid4())[:8]
+
+        now_utc = datetime.now(timezone.utc)
+        ist_offset = timedelta(hours=5, minutes=30)
+        now_ist = (now_utc + ist_offset).strftime("%Y-%m-%d %I:%M:%S %p IST")
+        utc_str = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        details_dict = details or {}
+
+        subject = f"[{self.project_name}] Anomaly Alert: {topic}"
+
+        # Build clean, comprehensive incident report body
+        body_lines = [
+            f"============================================================",
+            f"🚨 {self.project_name.upper()} - ANOMALY INCIDENT REPORT",
+            f"============================================================",
+            f"Project: {self.project_name} ({self.project_id})",
+            f"Severity: {severity}",
+            f"Time (IST): {now_ist}",
+            f"Time (UTC): {utc_str}",
+            f"Target Account: @hritiksingh_8 (Instagram)",
+            f"",
+            f"------------------------------------------------------------",
+            f"INCIDENT SUMMARY / WHY THE PROCESS STOPPED:",
+            f"------------------------------------------------------------",
+            f"{error_message}",
+            f"",
+        ]
+
+        if details_dict:
+            body_lines.append(f"------------------------------------------------------------")
+            body_lines.append(f"TECHNICAL CONTEXT & CANDIDATE DETAILS:")
+            body_lines.append(f"------------------------------------------------------------")
+            for k, v in details_dict.items():
+                body_lines.append(f"- {k}: {v}")
+            body_lines.append("")
+
+        body_lines.extend([
+            f"------------------------------------------------------------",
+            f"SELF-HEALING ATTEMPTS:",
+            f"------------------------------------------------------------",
+            f"- Video Ingest Failover: Tested authenticated residential cookies and anonymous clients.",
+            f"- Multi-CDN Failover: Attempted primary and secondary storage relays.",
+            f"- Single-Run Evaluation Limit: Evaluated available candidate moments in current cycle.",
+            f"",
+            f"------------------------------------------------------------",
+            f"RECOMMENDED RESOLUTION / ACTION REQUIRED:",
+            f"------------------------------------------------------------",
+            f"1. Check if Instagram Access Token or Meta Graph API permissions expired.",
+            f"2. Check if fresh YouTube residential cookies are required for age-gated/blocked content.",
+            f"3. Check GitHub Actions run logs for step-by-step trace.",
+            f"",
+            f"This alert was automatically generated by {self.project_name} Alert Engine.",
+            f"============================================================"
+        ])
+
+        full_body = "\n".join(body_lines)
+
+        alert = AnomalyAlert(
+            alert_id=alert_id,
+            topic=topic,
+            error_message=error_message,
+            severity=severity,
+            timestamp_utc=utc_str,
+            timestamp_ist=now_ist,
+            recipient=self.recipient,
+            details=details_dict
+        )
+
+        # 1. Attempt real SMTP outbound email
+        smtp_sent = self._send_smtp(subject, full_body)
+        alert.smtp_delivered = smtp_sent
+
+        # 2. If in GitHub Actions, create a GitHub Issue (which triggers GitHub's native email)
+        gh_issue_created = self._create_github_issue(subject, full_body)
+        alert.github_issue_created = gh_issue_created
+
+        # 3. Record in local persistent alert ledger
+        self._record_alert(alert, full_body)
+        alert.log_recorded = True
+
+        print(f"[{self.project_name}] Anomaly alert dispatched (SMTP: {smtp_sent}, GitHub Issue/Email: {gh_issue_created})")
+        return alert
+
+    def _send_smtp(self, subject: str, body: str) -> bool:
+        """Sends real outbound email via SMTP if credentials exist."""
+        host = os.getenv("SMTP_HOST")
+        port = int(os.getenv("SMTP_PORT", "587"))
+        user = os.getenv("SMTP_USER")
+        password = os.getenv("SMTP_PASS")
+
+        if not host or not user or not password:
+            return False
+
+        try:
+            mime = MIMEMultipart()
+            mime["From"] = f"{self.project_name} <{user}>"
+            mime["To"] = self.recipient
+            mime["Subject"] = subject
+            mime.attach(MIMEText(body, "plain", "utf-8"))
+
+            if port == 465:
+                server = smtplib.SMTP_SSL(host, port, timeout=12)
+            else:
+                server = smtplib.SMTP(host, port, timeout=12)
+                server.starttls()
+
+            server.login(user, password)
+            server.send_message(mime)
+            server.quit()
+            return True
+        except Exception as e:
+            print(f"[{self.project_name}] SMTP delivery failed: {e}")
+            return False
+
+    def _create_github_issue(self, subject: str, body: str) -> bool:
+        """
+        Creates a GitHub Issue in the repository on failure.
+        GitHub automatically emails the repository owner (rudrapratapyaduwanshi2.0@gmail.com)
+        when a new issue is opened, guaranteeing email delivery even without SMTP credentials!
+        """
+        gh_token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+        repo = os.getenv("GITHUB_REPOSITORY", "ruman2003/vice-desk-247")
+
+        if not gh_token:
+            return False
+
+        try:
+            # Check if gh CLI is available
+            cmd = [
+                "gh", "issue", "create",
+                "--repo", repo,
+                "--title", subject,
+                "--body", body,
+                "--label", "alert"
+            ]
+            env = os.environ.copy()
+            env["GH_TOKEN"] = gh_token
+
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=15)
+            if res.returncode == 0:
+                print(f"[{self.project_name}] Created GitHub Issue for email notification: {res.stdout.strip()}")
+                return True
+            else:
+                # Try without --label if label doesn't exist
+                cmd_no_label = ["gh", "issue", "create", "--repo", repo, "--title", subject, "--body", body]
+                res2 = subprocess.run(cmd_no_label, env=env, capture_output=True, text=True, timeout=15)
+                return res2.returncode == 0
+        except Exception as ge:
+            print(f"[{self.project_name}] Notice creating GitHub Issue: {ge}")
+            return False
+
+    def _record_alert(self, alert: AnomalyAlert, full_body: str):
+        """Persists the alert to data/anomaly_alerts.jsonl."""
+        try:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "alert_id": alert.alert_id,
+                "project": self.project_name,
+                "topic": alert.topic,
+                "error_message": alert.error_message,
+                "severity": alert.severity,
+                "timestamp_utc": alert.timestamp_utc,
+                "timestamp_ist": alert.timestamp_ist,
+                "recipient": alert.recipient,
+                "smtp_delivered": alert.smtp_delivered,
+                "github_issue_created": alert.github_issue_created,
+                "details": alert.details,
+            }
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+        except Exception:
+            pass

@@ -57,6 +57,7 @@ from src.ingest.live_worker import LiveIngestWorker
 from src.publishing.publishers import InstagramPublisher
 from src.detection.first_time_ledger import FirstTimeLedger
 from src.detection.youtube_scavenger import YouTubeScavenger
+from src.notifications import FirstSuccessfulProjectAlertManager
 
 RAILWAY_BASE_URL = os.environ.get("PRODUCTION_URL", "https://vice-desk-intelligence-production.up.railway.app")
 
@@ -442,7 +443,9 @@ Streamer: {creator}
 
     output_path = res.get("output_path")
     if not res.get("qc_passed") or not output_path or not Path(output_path).exists():
-        print(f"[ERROR] Ingest/Render failed for {creator}: {res.get('error')}")
+        err_msg = res.get('error') or "QC failed or master output video file not found"
+        print(f"[ERROR] Ingest/Render failed for {creator}: {err_msg}")
+        moment["_last_error"] = err_msg
         if event_id:
             try:
                 ledger.update_event_status(event_id, "FAILED", None)
@@ -536,10 +539,18 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
     ig_pub = InstagramPublisher()
     ledger = FirstTimeLedger()
     scavenger = YouTubeScavenger()
+    alert_mgr = FirstSuccessfulProjectAlertManager()
+    failure_log: List[Dict[str, Any]] = []
 
     auth = ig_pub.verify_credentials()
     if not auth.get("valid"):
-        print(f"[FATAL] Instagram authentication failed: {auth.get('message')}")
+        err_text = f"Instagram authentication failed: {auth.get('message')}"
+        print(f"[FATAL] {err_text}")
+        alert_mgr.send_failure_alert(
+            topic="Instagram Authentication Failed",
+            error_message=f"{err_text}. Please refresh the Meta Graph API access token in GitHub Secrets.",
+            details={"account_id": os.getenv("INSTAGRAM_ACCOUNT_ID")}
+        )
         sys.exit(1)
     print(f"[AUTH] Instagram connected: @{auth.get('username')}")
 
@@ -612,7 +623,14 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
 
         if not moment:
             if single_run:
-                print("[EXIT] All candidate moments evaluated or already live on Instagram. Exiting runner.")
+                print("[EXIT] All candidate moments evaluated or already live on Instagram.")
+                if published_count == 0:
+                    alert_mgr.send_failure_alert(
+                        topic="No Candidate Available in Cloud Run",
+                        error_message="The autonomous pipeline evaluated candidate moments but could not find or process any eligible GTA 6 reel in this slot.",
+                        details={"evaluated_attempts": single_run_attempts, "failure_log": failure_log}
+                    )
+                    sys.exit(1)
                 break
             print(f"[IDLE] No new moments ready. Sleeping 60s (Cycle {cycle_index})...")
             time.sleep(60)
@@ -632,19 +650,57 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
                 # If skipped because already on Instagram or QC failed, mark key so feeder advances
                 item_key = f"{moment.get('creator')}:{moment.get('stream_url')}:{moment.get('section_range', '')}"
                 skipped_or_failed_items.add(item_key)
-                print(f"[FEEDER] Advancing past '{moment.get('headline')}'. Evaluating next queued moment...")
+                last_err = moment.get("_last_error", "QC failed, video unavailable, or already on Instagram")
+                failure_log.append({
+                    "creator": moment.get("creator"),
+                    "headline": moment.get("headline"),
+                    "reason": last_err
+                })
+                print(f"[FEEDER] Advancing past '{moment.get('headline')}'. Reason: {last_err}. Evaluating next queued moment...")
                 if single_run and single_run_attempts >= 3:
-                    print(f"[EXIT] Single run evaluated {single_run_attempts} candidates. Exiting runner cleanly.")
+                    print(f"[EXIT] Single run evaluated {single_run_attempts} candidates without publishing.")
+                    if published_count == 0:
+                        alert_mgr.send_failure_alert(
+                            topic="Candidate Limit Reached Without Publishing",
+                            error_message=f"The pipeline evaluated {single_run_attempts} candidate moments in this slot, but none could be published to Instagram.",
+                            details={"failure_log": failure_log}
+                        )
+                        sys.exit(1)
                     break
                 time.sleep(3)
         except Exception as e:
             print(f"[ERROR] Cycle failed for {moment.get('headline')}: {e}")
             import traceback
             traceback.print_exc()
+            failure_log.append({
+                "creator": moment.get("creator") if moment else "Unknown",
+                "headline": moment.get("headline") if moment else "Unknown",
+                "error": str(e)
+            })
             if single_run:
                 print("[EXIT] Stopping on exception in single run mode.")
+                if published_count == 0:
+                    alert_mgr.send_failure_alert(
+                        topic=f"Pipeline Crash / Exception ({moment.get('creator') if moment else 'Unknown'})",
+                        error_message=f"Unhandled exception during autonomous reel cycle: {str(e)}",
+                        details={
+                            "creator": moment.get("creator") if moment else "",
+                            "headline": moment.get("headline") if moment else "",
+                            "traceback": traceback.format_exc()[:400],
+                            "failure_log": failure_log
+                        }
+                    )
+                    sys.exit(1)
                 break
             time.sleep(15)
+
+    if single_run and published_count == 0:
+        alert_mgr.send_failure_alert(
+            topic="Scheduled Slot Ended with 0 Reels Published",
+            error_message="The autonomous cloud cycle completed without releasing a reel to Instagram.",
+            details={"failure_log": failure_log, "single_run_attempts": single_run_attempts}
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":
