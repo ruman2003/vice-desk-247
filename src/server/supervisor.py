@@ -22,9 +22,9 @@ from src.supervisor.supervisor_instructions import SUPERVISOR_INSTRUCTIONS
 
 logger = logging.getLogger("supervisor_agent")
 
-ALERT_EMAIL = "suhanisharma180801@gmail.com"
-SENDER_EMAIL = "suhanisharma180801@gmail.com"
-PRODUCTION_URL = "https://vice-desk-intelligence-production.up.railway.app"
+ALERT_EMAIL = os.environ.get("ALERT_EMAIL", "rudrapratapofficial2.0@gmail.com")
+SENDER_EMAIL = os.environ.get("SMTP_USER", "khushifridayagent@gmail.com")
+PRODUCTION_URL = os.environ.get("RAILWAY_STATIC_URL", "https://vice-desk-intelligence-production.up.railway.app")
 
 
 class SupervisorAgent:
@@ -242,13 +242,9 @@ class SupervisorAgent:
 
     def _send_email_alert(self, subject: str, body: str, issues: list):
         """
-        Sends alert email via Gmail SMTP (uses SMTP_PASSWORD env var).
-        Falls back to logging if SMTP not configured.
+        Sends alert email via FirstSuccessfulProjectAlertManager.
+        Guarantees English-only notification, exact root-cause, and primary inbox delivery.
         """
-        smtp_pass = os.environ.get("SMTP_PASSWORD", "")
-        smtp_user = os.environ.get("SMTP_USER", SENDER_EMAIL)
-
-        # Deduplicate: only send each unique issue once per hour
         issue_key = "|".join(sorted(issues))
         now = time.time()
         if self.alert_cooldown.get(issue_key, 0) > now - 3600:
@@ -256,71 +252,47 @@ class SupervisorAgent:
             return
         self.alert_cooldown[issue_key] = now
 
-        if not smtp_pass:
-            # Log prominently so Railway logs show it
-            logger.critical("[SUPERVISOR ALERT] %s\n%s", subject, body)
-            # Try to call a notification webhook if configured
-            webhook_url = os.environ.get("ALERT_WEBHOOK_URL", "")
-            if webhook_url:
-                try:
-                    payload = json.dumps({"text": f"*{subject}*\n{body}"}).encode()
-                    req = urllib.request.Request(webhook_url, data=payload,
-                                                 headers={"Content-Type": "application/json"})
-                    urllib.request.urlopen(req, timeout=5)
-                except Exception:
-                    pass
-            return
-
         try:
-            msg = MIMEMultipart("alternative")
-            msg["Subject"] = subject
-            msg["From"] = smtp_user
-            msg["To"] = ALERT_EMAIL
-
-            html_body = self._build_html_email(issues, body)
-            msg.attach(MIMEText(body, "plain"))
-            msg.attach(MIMEText(html_body, "html"))
-
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as server:
-                server.login(smtp_user, smtp_pass)
-                server.sendmail(smtp_user, [ALERT_EMAIL], msg.as_string())
-
-            logger.info("[SUPERVISOR] Alert email sent to %s", ALERT_EMAIL)
+            from src.notifications.alert_manager import FirstSuccessfulProjectAlertManager
+            mgr = FirstSuccessfulProjectAlertManager()
+            mgr.send_failure_alert(
+                topic="Supervisor Watchdog Anomaly",
+                error_message="; ".join(issues),
+                details={
+                    "server_url": PRODUCTION_URL,
+                    "issues": issues,
+                    "target_account": "@hritiksingh_8"
+                },
+                severity="HIGH"
+            )
+            logger.info("[SUPERVISOR] Incident alert dispatched via FirstSuccessfulProjectAlertManager")
         except Exception as e:
-            logger.error("[SUPERVISOR] Failed to send email: %s", e)
+            logger.error("[SUPERVISOR] Failed to dispatch alert via alert manager: %s", e)
 
     def send_startup_notification(self):
         """Sends a startup success email when the system launches."""
-        subject = "✅ ViceDesk Intelligence — System Started Successfully"
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        body = f"""
-ViceDesk 24/7 Autonomous Publisher has started.
+        subject = f"[First Successful Project] System Online: 24/7 Publishing Engine Started"
+        body = f"""First Successful Project - 24/7 Autonomous Publisher Online
 
 Timestamp: {ts}
-Server: {PRODUCTION_URL}
-Mode: 24/7 Cloud (Railway — San Francisco)
-
-Connected Accounts:
-  • YouTube: Channel "GTA 6" — 8 Shorts published
-  • Instagram: @hritiksingh_8 — CONNECTED
+Target Accounts:
+  - Instagram: @hritiksingh_8
+  - YouTube: Shorts Auto-Publisher
 
 Active Streams Monitored (11):
   TGG, Mythpat, Typical Gamer, Ducky Reloaded, CarryisLive,
   Dattrax Plays, RakaZone Gaming, Kreek, AS Gaming, 8bit Goldy, Destin
 
-The supervisor will email you at this address whenever:
-  • Any upload fails or stalls
-  • YouTube/Instagram tokens expire
-  • The daemon stops running
-  • Cloud server goes down
-
-No action needed — just watch for alerts.
-        """
-        smtp_pass = os.environ.get("SMTP_PASSWORD", "")
-        if smtp_pass:
-            self._send_email_alert(subject, body, ["STARTUP"])
-        else:
-            logger.info("[SUPERVISOR] SMTP not configured. Add SMTP_PASSWORD to Railway env vars to receive emails.")
+Autonomous Supervisor Watchdog is actively monitoring. You will receive an incident alert if any publishing stall or token expiration occurs.
+"""
+        try:
+            from src.notifications.alert_manager import FirstSuccessfulProjectAlertManager
+            mgr = FirstSuccessfulProjectAlertManager()
+            mgr._send_smtp(subject, body)
+            logger.info("[SUPERVISOR] Startup notification sent to %s", mgr.recipient)
+        except Exception as e:
+            logger.info("[SUPERVISOR] Startup notification skipped or failed: %s", e)
 
     # ─────────────────────── Helpers ──────────────────────────
 

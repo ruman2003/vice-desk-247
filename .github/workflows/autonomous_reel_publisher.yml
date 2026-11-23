@@ -2,8 +2,8 @@ name: ViceDesk 24/7 Autonomous Reel Publisher
 
 on:
   schedule:
-    # 4 scheduled releases per day (8:30 AM, 1:30 PM, 6:30 PM, 10:30 PM IST / UTC times: 03:00, 08:00, 13:00, 17:00)
-    - cron: '0 3,8,13,17 * * *'
+    # 12 automated releases per day (every 2 hours at minute 17 to bypass top-of-hour congestion)
+    - cron: '17 */2 * * *'
   workflow_dispatch:
     inputs:
       reason:
@@ -80,7 +80,7 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL || 'rudrapratapyaduwanshi2.0@gmail.com' }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL || 'rudrapratapofficial2.0@gmail.com' }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
@@ -99,7 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL || 'rudrapratapyaduwanshi2.0@gmail.com' }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL || 'rudrapratapofficial2.0@gmail.com' }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
