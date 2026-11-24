@@ -69,7 +69,7 @@ class EditorialPlanner:
                     parameters={"mode": "blur_fill"},
                 )
             )
-        elif layout_mode == "split_cam_game":
+        elif layout_mode in ("split", "split_cam_game"):
             operations.append(
                 EditOperation(
                     type="crop",

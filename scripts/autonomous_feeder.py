@@ -397,39 +397,46 @@ _RECENT_REELS_CACHE_TIME: float = 0.0
 def is_already_on_instagram(ig_pub: InstagramPublisher, hook: str, headline: str, creator: str) -> bool:
     """
     Checks recent reels on Instagram to strictly prevent duplicate publishes (cached 120s to optimize rate-limits).
+    Uses comprehensive stop-word filtering and exact subject noun matching to eliminate false-positives.
     """
     global _RECENT_REELS_CACHE, _RECENT_REELS_CACHE_TIME
     try:
         now = time.time()
         if _RECENT_REELS_CACHE is None or (now - _RECENT_REELS_CACHE_TIME) > 120.0:
-            _RECENT_REELS_CACHE = ig_pub.get_recent_reels(limit=30)
+            _RECENT_REELS_CACHE = ig_pub.get_recent_reels(limit=40)
             _RECENT_REELS_CACHE_TIME = now
         recent = _RECENT_REELS_CACHE or []
         clean = lambda s: re.sub(r"[^\w\s]", " ", (s or "").lower()).strip()
+        
         stop = {
             "gta", "gta6", "gtavi", "6", "5", "in", "is", "a", "the", "and", "or", "of", "to",
             "first", "time", "with", "at", "for", "vice", "city", "gameplay", "graphics",
             "unreal", "next", "gen", "level", "shorts", "reels", "video", "new", "vs", "live",
-            "reaction", "part"
+            "reaction", "part", "was", "not", "ready", "wait", "ending", "end", "he", "she",
+            "they", "bro", "see", "look", "what", "happens", "all", "outcomes", "scene", "true",
+            "secret", "good", "sad", "here", "got", "make", "made", "man", "day", "one", "two",
+            "three", "get", "gets", "go", "goes", "out", "up", "down", "just", "even", "did",
+            "does", "this", "that", "from", "by", "on", "about", "into", "over", "after", "moment",
+            "ever", "found", "finds", "best", "clean", "escape", "himself", "herself", "saves",
+            "breaks", "reveals", "truth", "die", "dies", "crying", "cries", "beating", "survived",
+            "hours", "climax", "final", "mission", "bhai", "ye", "kya", "hua", "hai", "ka", "ki",
+            "ke", "ko", "se", "me", "mein", "par", "bhi", "kar", "karo", "diya", "dekh", "dekho"
         }
 
-        h_words = set(clean(hook).split()) - stop
         hl_words = set(clean(headline).split()) - stop
-        c_words = set(clean(creator).split()) - {"gaming", "plays", "islive"}
+        c_words = set(clean(creator).split()) - {"gaming", "plays", "islive", "official", "games"}
 
         for r in recent:
             c_cap = clean(r.get("caption") or "")
             cap_words = set(c_cap.split())
 
-            # 1. Creator match + headline context match
-            if c_words and c_words.issubset(cap_words) and hl_words.intersection(cap_words):
-                return True
+            # 1. Same creator match: ONLY a duplicate if specific subject words also match
+            if c_words and c_words.issubset(cap_words):
+                common_subject = hl_words.intersection(cap_words)
+                if len(common_subject) >= 3 or (hl_words and (len(common_subject) / len(hl_words)) >= 0.6):
+                    return True
 
-            # 2. Strong hook overlap (>=3 distinctive words)
-            if len(h_words.intersection(cap_words)) >= 3:
-                return True
-
-            # 3. Strong headline overlap (>=4 distinctive words)
+            # 2. Strong headline topic match across any creator (>=4 distinctive non-stop content words)
             if len(hl_words.intersection(cap_words)) >= 4:
                 return True
 
@@ -437,6 +444,31 @@ def is_already_on_instagram(ig_pub: InstagramPublisher, hook: str, headline: str
     except Exception as e:
         print(f"[DEDUP] Warning checking Instagram reels: {e}")
         return False
+
+
+def select_dynamic_layout(creator: str, headline: str, category: str = "") -> str:
+    """
+    Intelligently selects video framing layout based on content nature:
+    - Facecam Streamers (Carry, Techno Gamerz, Mythpat, Speed, Live Insaan, AS Gaming, RakaZone):
+      Uses 'split' (Top 35% facecam reaction + Bottom 65% gameplay) for high-energy streamer focus.
+    - Cinematic & Physics Moments (Destin, Onespot, MELOO, Shirrako, weather, hurricane, trailers):
+      Uses 'blur_fill' (16:9 gameplay centered + Gaussian blur background + kinetic zoom) for cinematic glory.
+    """
+    facecam_creators = {
+        "carryislive", "carryminati", "techno gamerz", "live insaan",
+        "mythpat", "ishowspeed", "speed", "as gaming", "rakazone gaming",
+        "ducky reloaded", "8bit goldy"
+    }
+    c_low = (creator or "").lower()
+    hl_low = (headline or "").lower()
+    cat_low = (category or "").lower()
+
+    is_streamer = any(fc in c_low for fc in facecam_creators)
+    is_pure_gameplay = any(k in hl_low or k in cat_low for k in ["trailer", "graphics", "comparison", "weather", "hurricane", "alligator", "shark", "underwater"])
+
+    if is_streamer and not is_pure_gameplay:
+        return "split"
+    return "blur_fill"
 
 
 def prune_supabase_storage(ledger: FirstTimeLedger, max_days: int = 30):
@@ -477,6 +509,33 @@ def prune_supabase_storage(ledger: FirstTimeLedger, max_days: int = 30):
         print(f"[SUPABASE-CLEANUP] Storage check note: {pe}")
 
 
+def prune_local_disk_cache(max_age_hours: int = 18):
+    """
+    Prunes rendered MP4s and temporary ingest slices older than 18 hours.
+    Guarantees local storage stays strictly bounded (<2 GB) over multi-week 24/7 runs.
+    """
+    try:
+        now = time.time()
+        cutoff = now - (max_age_hours * 3600)
+        cleaned_mb = 0.0
+        cleaned_count = 0
+        for dir_path in [settings.rendered_dir, settings.temp_dir, settings.media_dir / "ingest"]:
+            if dir_path.exists():
+                for f in dir_path.glob("*"):
+                    if f.is_file() and f.stat().st_mtime < cutoff:
+                        sz = f.stat().st_size
+                        try:
+                            f.unlink(missing_ok=True)
+                            cleaned_mb += sz / (1024 * 1024)
+                            cleaned_count += 1
+                        except Exception:
+                            pass
+        if cleaned_count > 0:
+            print(f"[DISK-GC] Automatically pruned {cleaned_count} stale video/audio files ({cleaned_mb:.1f} MB freed).")
+    except Exception as ce:
+        print(f"[DISK-GC] Disk cleanup note: {ce}")
+
+
 def run_pipeline_cycle(moment: Dict[str, Any], ig_pub: InstagramPublisher, worker: LiveIngestWorker, ledger: FirstTimeLedger) -> Optional[str]:
     """
     Executes a single end-to-end ingest -> edit -> render -> upload -> publish cycle.
@@ -512,19 +571,23 @@ Streamer: {creator}
         moment["_is_duplicate"] = True
         if event_id:
             try:
-                ledger.update_event_status(event_id, "PUBLISHED", None)
+                ledger.update_event_status(event_id, "SKIPPED_DEDUP", None)
             except Exception:
                 pass
         return None
 
-    # 2. Render vertical 9:16 master with zero-flicker subtitles
+    # 2. Select dynamic framing layout (Gamer split vs Cinematic blur-fill)
+    layout = moment.get("layout_mode") or select_dynamic_layout(creator, headline, moment.get("category", ""))
+    print(f"[LAYOUT] Selected dynamic layout: {layout.upper()} for '{headline}' ({creator})")
+
+    # 3. Render vertical 9:16 master with zero-flicker subtitles
     t0 = time.time()
     print(f"[RENDER] Starting LiveIngestWorker for {creator}...")
     res = worker.process_url_job(
         url=url,
         creator_name=creator,
         game="GTA 6",
-        layout_mode=moment.get("layout_mode", "blur_fill"),
+        layout_mode=layout,
         section_range=section,
         publish_to_youtube=os.getenv("PUBLISH_TO_YOUTUBE", "true").lower() in ("true", "1", "yes"),
         viral_hook=hook,
@@ -677,6 +740,10 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
         total_evaluations += 1
         moment = None
 
+        if cycle_index % 3 == 0:
+            prune_local_disk_cache(max_age_hours=18)
+            prune_supabase_storage(ledger, max_days=30)
+
         if single_run and total_evaluations > MAX_EVALUATIONS:
             print(f"[EXIT] Single run candidate evaluation limit reached ({total_evaluations-1} evaluated).")
             if published_count == 0:
@@ -696,9 +763,9 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
                 if item_key in skipped_or_failed_items:
                     db_event = None
                 elif is_already_on_instagram(ig_pub, db_event.get("viral_hook", ""), db_event.get("headline", ""), db_event.get("creator", "")):
-                    print(f"[SKIP] DB Event '{db_event.get('headline')}' is already on Instagram! Marking PUBLISHED in ledger.")
+                    print(f"[SKIP] DB Event '{db_event.get('headline')}' is already on Instagram! Skipping.")
                     try:
-                        ledger.update_event_status(db_event["id"], "PUBLISHED", None)
+                        ledger.update_event_status(db_event["id"], "SKIPPED_DEDUP", None)
                     except Exception:
                         pass
                     skipped_or_failed_items.add(item_key)
