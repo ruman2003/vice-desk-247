@@ -128,9 +128,8 @@ class UnifiedInsightsEngine:
             "insights_error": None,
         }
 
-        # Probe daily account insights (tries batch first, then safe individual metrics)
+        # Probe daily account insights (reach uses standard day series; total_value metrics queried separately)
         account_metrics_attempts = [
-            "reach,profile_views",
             "reach",
             "views",
         ]
@@ -141,6 +140,7 @@ class UnifiedInsightsEngine:
             )
             if "data" in ins and isinstance(ins["data"], list):
                 overview["insights_enabled"] = True
+                overview["insights_error"] = None
                 for item in ins["data"]:
                     name = item.get("name", "")
                     vals = item.get("values") or []
@@ -149,14 +149,13 @@ class UnifiedInsightsEngine:
                         latest_val = sum(v for v in latest_val.values() if isinstance(v, (int, float)))
                     if name == "reach":
                         overview["daily_reach"] = int(latest_val or 0)
-                    elif name == "profile_views":
-                        overview["daily_profile_views"] = int(latest_val or 0)
                 break
             elif "error" in ins:
                 overview["insights_error"] = (ins["error"] or {}).get("message")
 
         # Extra total_value metrics introduced in newer Graph versions
         for metric_name, target_key in (
+            ("profile_views", "daily_profile_views"),
             ("accounts_engaged", "daily_accounts_engaged"),
             ("follows_and_unfollows", "daily_follows_and_unfollows"),
         ):

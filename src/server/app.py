@@ -91,7 +91,8 @@ PUBLIC_PAGES = {"/privacy", "/privacy-policy", "/terms", "/terms-of-service", "/
                 "/deletion", "/app_icon.png", "/icon.png", "/api/health",
                 "/api/daemon/status", "/api/accounts/instagram/status", "/api/supervisor/directive", "/api/diag/ytdlp",
                 "/api/diag/pot", "/api/diag/warp", "/api/supervisor/hierarchy", "/api/diag/sync_cookies",
-                "/api/diag/db", "/api/trends/first-times"}
+                "/api/diag/db", "/api/trends/first-times",
+                "/api/analytics/evolutionary_strategy", "/api/analytics/competitors"}
 WEBHOOK_PATHS = {prefix + path for prefix in ("", "/api")
                  for path in ("/webhooks/instagram", "/webhook/instagram")}
 
