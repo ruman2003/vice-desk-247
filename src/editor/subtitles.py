@@ -53,6 +53,8 @@ class SubtitleGenerator:
         words_per_group: int = 3,
         hook_duration_ms: int = 7000,
         fallback_cues: Optional[List[Dict[str, Any]]] = None,
+        hook_margin_v: int = 180,
+        font_size: Optional[int] = None,
     ) -> str:
         """
         Generates production-grade ASS subtitles with word-by-word active pop/highlight.
@@ -63,12 +65,19 @@ class SubtitleGenerator:
         out_p.parent.mkdir(parents=True, exist_ok=True)
 
         # Style colors in ASS BGR format (&H00BBGGRR)
-        if style_preset == "neon_cyan":
+        preset_norm = (style_preset or "viral_gold").lower()
+        if preset_norm == "neon_cyan":
             active_color = "&H00FFA300"  # Cyan/teal
-        elif style_preset == "neon_green":
+        elif preset_norm == "neon_green":
             active_color = "&H0000FF55"  # Bright green
+        elif preset_norm in ("yellow_pop", "viral_yellow"):
+            active_color = "&H0000FFFF"  # Bright viral yellow
         else:
             active_color = "&H0025B3E6"  # Signature Viral Gold (#E6B325)
+
+        main_size = int(font_size) if font_size else 80
+        active_size = main_size + 8
+        safe_hook_mv = max(50, min(260, int(hook_margin_v or 180)))
 
         ass_lines = [
             "[Script Info]",
@@ -80,11 +89,11 @@ class SubtitleGenerator:
             "[V4+ Styles]",
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
             # ViralMain: Clean white base font, bold black border
-            f"Style: ViralMain,DejaVu Sans,Arial Black,80,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,2,0,1,7,3,2,60,60,420,1",
+            f"Style: ViralMain,DejaVu Sans,Arial Black,{main_size},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,2,0,1,7,3,2,60,60,420,1",
             # ViralActive: Golden popped highlight
-            f"Style: ViralActive,DejaVu Sans,Arial Black,88,{active_color},&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,118,118,2,0,1,8,4,2,60,60,420,1",
-            # HookBanner: Clean, non-overlapping top curiosity banner (high CTR, never overlaps gameplay HUD or subtitles)
-            f"Style: HookBanner,DejaVu Sans,Arial Black,54,&H0000FFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,2,0,1,6,3,8,60,60,180,1",
+            f"Style: ViralActive,DejaVu Sans,Arial Black,{active_size},{active_color},&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,118,118,2,0,1,8,4,2,60,60,420,1",
+            # HookBanner: Clean, non-overlapping top curiosity banner (adaptive MarginV for split vs blur_fill)
+            f"Style: HookBanner,DejaVu Sans,Arial Black,54,&H0000FFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,2,0,1,6,3,8,60,60,{safe_hook_mv},1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",

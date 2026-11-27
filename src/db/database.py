@@ -1,6 +1,6 @@
 """
 Database session and connection management.
-Optimized for high-concurrency SQLite (WAL mode) and production PostgreSQL.
+Optimized for high-concurrency SQLite (WAL mode + 60s busy timeout) and resilient cloud PostgreSQL.
 """
 from contextlib import contextmanager
 from sqlalchemy import create_engine, event
@@ -24,18 +24,26 @@ elif raw_db_url.startswith("postgres://"):
 elif raw_db_url.startswith("postgresql://"):
     raw_db_url = raw_db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-engine_kwargs = {"echo": False}
+engine_kwargs = {
+    "echo": False,
+    "pool_pre_ping": True,  # Auto-recovers dropped cloud PostgreSQL/Supabase TCP sockets
+}
 if raw_db_url.startswith("sqlite"):
-    engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30.0}
+    engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 60.0}
+else:
+    engine_kwargs["pool_recycle"] = 300
+    engine_kwargs["pool_size"] = 5
+    engine_kwargs["max_overflow"] = 10
 
 engine = create_engine(raw_db_url, **engine_kwargs)
 
-# Enable SQLite Write-Ahead Logging (WAL) and foreign keys for high-concurrency crash safety
+# Enable SQLite Write-Ahead Logging (WAL), busy_timeout, and foreign keys for multi-process safety
 if raw_db_url.startswith("sqlite"):
     @event.listens_for(engine, "connect")
     def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=60000")
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()

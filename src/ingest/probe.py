@@ -24,8 +24,10 @@ class MediaProbe:
         if not path.exists():
             raise FileNotFoundError(f"Media file does not exist: {file_path}")
 
+        from src.core.safe_subprocess import resolve_binary, run_safe
+
         cmd = [
-            self.ffprobe_bin,
+            resolve_binary(self.ffprobe_bin, "ffprobe"),
             "-v", "error",
             "-show_format",
             "-show_streams",
@@ -34,10 +36,12 @@ class MediaProbe:
         ]
 
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=30)
+            result = run_safe(cmd, timeout_sec=30.0, raise_on_timeout=True)
+            if result.returncode != 0:
+                raise MediaProbeError(f"ffprobe failed with code {result.returncode}: {result.stderr}")
             data = json.loads(result.stdout)
-        except subprocess.CalledProcessError as e:
-            raise MediaProbeError(f"ffprobe failed with code {e.returncode}: {e.stderr}")
+        except MediaProbeError:
+            raise
         except json.JSONDecodeError as e:
             raise MediaProbeError(f"Failed to parse ffprobe JSON output: {e}")
         except Exception as e:

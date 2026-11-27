@@ -25,9 +25,11 @@ class VisualDetector:
             "-",
         ]
 
+        from src.core.safe_subprocess import run_safe
+
         cuts_ms = []
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            res = run_safe(cmd, timeout_sec=60.0)
             for line in res.stdout.splitlines():
                 match = re.search(r"pts_time:([0-9.]+)", line)
                 if match:
@@ -42,6 +44,8 @@ class VisualDetector:
         """
         Uses FFmpeg blackdetect filter to detect blank / black screens.
         """
+        from src.core.safe_subprocess import run_safe
+
         cmd = [
             self.ffmpeg_bin,
             "-i", media_path,
@@ -52,7 +56,7 @@ class VisualDetector:
 
         black_intervals = []
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            res = run_safe(cmd, timeout_sec=60.0)
             for line in res.stderr.splitlines():
                 if "blackdetect" in line:
                     start_match = re.search(r"black_start:([0-9.]+)", line)
@@ -73,6 +77,8 @@ class VisualDetector:
         """
         Uses FFmpeg freezedetect filter to detect static / frozen video screens.
         """
+        from src.core.safe_subprocess import run_safe
+
         cmd = [
             self.ffmpeg_bin,
             "-i", media_path,
@@ -83,7 +89,7 @@ class VisualDetector:
 
         freezes = []
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            res = run_safe(cmd, timeout_sec=60.0)
             current_start = None
             for line in res.stderr.splitlines():
                 if "freeze_start" in line:

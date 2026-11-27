@@ -72,6 +72,8 @@ jobs:
           GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
           EXTRA_GROQ_SCOUT_KEY_1: ${{ secrets.EXTRA_GROQ_SCOUT_KEY_1 }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PUBLIC_HOST: "https://vice-desk-247-production.up.railway.app"
+          PRODUCTION_URL: "https://vice-desk-247-production.up.railway.app"
           YOUTUBE_COOKIES_BASE64: ${{ secrets.YOUTUBE_COOKIES_BASE64 }}
           PUBLISH_DRAFT_ONLY: "false"
           PUBLISH_TO_YOUTUBE: "true"
@@ -87,6 +89,18 @@ jobs:
         run: |
           echo "Starting ViceDesk Cloud Pipeline Execution..."
           python scripts/autonomous_feeder.py --single
+
+      - name: Upload Evolution & Audit Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reel-cycle-evolution-report
+          path: |
+            data/self_audit_report.json
+            data/self_audit_report.md
+            data/evolutionary_strategy.json
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Ephemeral Workspace Cleanup
         if: always()

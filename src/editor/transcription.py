@@ -63,8 +63,10 @@ class GroqTranscriptionEngine:
             "-c:a", "pcm_s16le",
             str(out_p.resolve()),
         ]
+        from src.core.safe_subprocess import run_safe
+
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            res = run_safe(cmd, timeout_sec=35.0)
             return res.returncode == 0 and out_p.exists() and out_p.stat().st_size > 500
         except Exception as e:
             logger.warning("[TRANSCRIPTION] FFmpeg audio extraction failed: %s", e)

@@ -63,8 +63,10 @@ class YouTubeScavenger:
         if cookies_cand.exists():
             auth_args.extend(["--cookies", str(cookies_cand)])
 
+        from src.core.safe_subprocess import resolve_binary, run_safe
+        ytdlp = resolve_binary(self.ytdlp_bin, "yt-dlp")
         cmd = [
-            self.ytdlp_bin,
+            ytdlp,
             f"ytsearch{limit}:{query}",
             "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416",
             "--extractor-args", "youtube:player_client=android",
@@ -74,7 +76,7 @@ class YouTubeScavenger:
         ] + auth_args
         results = []
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=30)
+            res = run_safe(cmd, timeout_sec=35.0)
             if res.returncode == 0 and res.stdout.strip():
                 for line in res.stdout.strip().splitlines():
                     if not line.strip():
@@ -98,13 +100,44 @@ class YouTubeScavenger:
             logger.warning(f"[SCAVENGER] Search error for '{query}': {e}")
         return results
 
+    def _probe_video_duration(self, video_url: str) -> int:
+        """Fetch exact video duration when flat-playlist metadata omits duration."""
+        from src.core.safe_subprocess import resolve_binary, run_safe
+        ytdlp = resolve_binary(self.ytdlp_bin, "yt-dlp")
+        auth_args = self._get_cookie_args() if hasattr(self, "_get_cookie_args") else []
+        cmd = [
+            ytdlp,
+            "--extractor-args", "youtube:player_client=android",
+            "--dump-json",
+            "--skip-download",
+            "--no-warnings",
+        ] + auth_args + [video_url]
+        try:
+            res = run_safe(cmd, timeout_sec=20.0)
+            if res.returncode == 0 and res.stdout.strip():
+                data = json.loads(res.stdout.strip().splitlines()[0])
+                return int(data.get("duration") or 0)
+        except Exception:
+            pass
+        return 0
+
     def scavenge_and_queue_viral_moments(self, max_new_events: int = 5) -> List[Dict[str, Any]]:
         """
-        Runs comprehensive search across all top topics, evaluates virality,
-        and registers top-scoring 60-80s narrative events into the FirstTimeLedger.
+        Runs comprehensive search across curated gaming/GTA 6 topics, uses the active
+        evolved target duration, clamps section offsets safely inside video duration,
+        and registers moments into FirstTimeLedger.
         """
         logger.info("[SCAVENGER] Commencing YouTube viral scavenging run...")
         queued = []
+
+        # Pull evolved target clip duration dynamically when available
+        target_dur_sec = 32
+        try:
+            from src.analytics.evolutionary_brain import EvolutionaryBrain
+            strat = EvolutionaryBrain().get_current_strategy()
+            target_dur_sec = max(22, min(65, int(strat.get("target_duration_sec", 32))))
+        except Exception:
+            target_dur_sec = 32
 
         for topic in SEARCH_TOPICS:
             query = topic["query"]
@@ -117,28 +150,31 @@ class YouTubeScavenger:
                 title = item["title"]
                 uploader = item["uploader"]
                 views = item["view_count"]
-                duration = item["duration"]
+                duration = int(item.get("duration") or 0)
 
-                # Exclude super long videos (> 6 hours) or super short (< 2 min)
-                if duration and (duration < 120 or duration > 28800):
+                if duration <= 0:
+                    duration = self._probe_video_duration(video_url)
+
+                # Reject unknown/too-short (< target+15s) or > 8h VODs to avoid broken section slices
+                min_required_dur = max(45, target_dur_sec + 15)
+                if duration < min_required_dur or duration > 28800:
                     continue
 
-                # Use Groq Scout Brain to evaluate virality and pick a 60-75s narrative section
+                # Use Groq Scout Brain to evaluate virality and pick narrative section
                 plan = self.scout_agent.generate_viral_plan_for_stream(
                     creator=uploader,
                     title=title,
-                    lang="hi" if any(k in title.lower() for k in ["hindi", "carry", "mythpat", "bhai", "live"]) else "en"
+                    lang="hi" if any(k in (title + " " + uploader).lower() for k in ["hindi", "carry", "mythpat", "techno", "insaan", "bhai", "live", "rakazone"]) else "en"
                 )
 
-                offset_sec = plan.get("section_offset_sec", 120)
-                # Ensure offset fits within video
-                if duration and offset_sec + 75 > duration:
-                    offset_sec = max(30, duration // 3)
+                raw_offset = int(plan.get("section_offset_sec", 90) or 90)
+                max_safe_offset = max(5, duration - target_dur_sec - 5)
+                offset_sec = min(max(10, raw_offset), max_safe_offset)
 
-                # Format 60-75s section range for full narrative arc
                 start_m, start_s = divmod(offset_sec, 60)
                 start_h, start_m = divmod(start_m, 60)
-                end_m, end_s = divmod(offset_sec + 65, 60)  # 65-second sweet spot
+                end_total = min(duration - 1, offset_sec + target_dur_sec)
+                end_m, end_s = divmod(end_total, 60)
                 end_h, end_m = divmod(end_m, 60)
 
                 section_range = f"*{start_h:02d}:{start_m:02d}:{start_s:02d}-{end_h:02d}:{end_m:02d}:{end_s:02d}"

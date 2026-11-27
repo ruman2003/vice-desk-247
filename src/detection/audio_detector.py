@@ -28,8 +28,10 @@ class AudioDetector:
         ]
 
         timeline = []
+        from src.core.safe_subprocess import run_safe
+
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            res = run_safe(cmd, timeout_sec=60.0)
             output = res.stderr
 
             current_pts = 0.0

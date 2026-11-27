@@ -207,3 +207,42 @@ class FirstTimeEvent(Base):
     metadata_json = Column(JSON, nullable=True)
     priority = Column(Integer, default=10)
     created_at_utc = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ContentGenomeRecord(Base):
+    """
+    Closed-loop attribution table mapping each published reel/short creative recipe
+    to real Instagram & YouTube Insights metrics for self-learning evolution.
+    """
+    __tablename__ = "content_genomes"
+
+    id = Column(String(36), primary_key=True, default=gen_uuid)
+    ig_media_id = Column(String(100), nullable=True, index=True)
+    permalink = Column(String(512), nullable=True)
+    yt_video_id = Column(String(100), nullable=True, index=True)
+    creator = Column(String(100), nullable=False)
+    category = Column(String(100), nullable=False, default="GAMEPLAY")
+    headline = Column(String(255), nullable=False)
+    hook_text = Column(String(255), nullable=True)
+    hook_archetype = Column(String(64), nullable=False, default="shock_curiosity")
+    layout_mode = Column(String(50), nullable=False, default="blur_fill")
+    subtitle_preset = Column(String(50), nullable=False, default="viral_gold")
+    target_duration_sec = Column(Integer, nullable=False, default=30)
+    actual_duration_sec = Column(Integer, nullable=True)
+    words_count = Column(Integer, nullable=False, default=0)
+    caption_length = Column(Integer, nullable=False, default=0)
+    hashtag_count = Column(Integer, nullable=False, default=0)
+    has_question_cta = Column(Boolean, nullable=False, default=True)
+    has_follow_cta = Column(Boolean, nullable=False, default=True)
+    published_hour_utc = Column(Integer, nullable=True)
+    generation = Column(Integer, nullable=False, default=1)
+    latest_views = Column(Integer, nullable=False, default=0)
+    latest_reach = Column(Integer, nullable=False, default=0)
+    latest_likes = Column(Integer, nullable=False, default=0)
+    latest_comments = Column(Integer, nullable=False, default=0)
+    latest_shares = Column(Integer, nullable=False, default=0)
+    latest_saves = Column(Integer, nullable=False, default=0)
+    avg_watch_time_ms = Column(Integer, nullable=False, default=0)
+    fitness_score = Column(Numeric, nullable=False, default=0.0)
+    last_insights_sync_utc = Column(DateTime(timezone=True), nullable=True)
+    created_at_utc = Column(DateTime(timezone=True), nullable=False, default=utc_now)

@@ -160,15 +160,27 @@ class GroqPool:
 
     def generate_viral_hook(self, creator_name: str, game: str, context_notes: str = "", agent_role: str = "A06_HOOK") -> str:
         """A06 Agent: Generates ultra-punchy 3-5 word scroll-stopping ASS subtitle hook."""
+        banned_hint = ""
+        try:
+            from src.analytics.evolutionary_brain import EvolutionaryBrain
+            strat = EvolutionaryBrain().get_current_strategy()
+            banned = strat.get("banned_copy_patterns") or []
+            if banned:
+                banned_hint = f"\nNEVER use cliché phrases like: {', '.join(banned[:6])}"
+        except Exception:
+            pass
+
         system_prompt = (
             "You are an elite short-form video editor for TikTok and Instagram Reels. "
-            "Your job is to generate a single 3 to 5 word, ALL-CAPS, high-contrast viral hook text. "
-            "Never use punctuation except exclamation marks. Return ONLY the hook text, nothing else."
+            "Your job is to generate a single 3 to 5 word, ALL-CAPS, high-contrast viral hook text "
+            "with specific curiosity/action detail (never generic filler). "
+            "Never use punctuation except exclamation or question marks. Return ONLY the hook text, nothing else."
         )
         user_prompt = (
             f"Creator: {creator_name}\n"
             f"Game: {game}\n"
-            f"Context: {context_notes or 'Intense clutch moment with massive streamer reaction'}\n"
+            f"Context: {context_notes or 'Intense high-stakes GTA 6 / gaming action moment with genuine reaction'}"
+            f"{banned_hint}\n"
             "Generate the viral hook:"
         )
         try:
@@ -178,23 +190,45 @@ class GroqPool:
                     {"role": "user", "content": user_prompt},
                 ],
                 agent_role=agent_role,
-                max_tokens=20,
-                temperature=0.8,
+                max_tokens=24,
+                temperature=0.85,
             )
-            # Clean up quotes or markdown
             cleaned = res.replace('"', '').replace("'", "").replace("*", "").strip().upper()
-            return cleaned.split("\n")[0][:40]
+            return cleaned.split("\n")[0][:44]
         except Exception:
-            return f"{creator_name.upper()} UNBELIEVABLE PLAY"
+            return f"{creator_name.upper()} SECRET GTA 6 MOMENT!"
 
-    def generate_reels_metadata(self, creator_name: str, game: str, hook: str) -> Dict[str, str]:
+    def generate_reels_metadata(
+        self,
+        creator_name: str,
+        game: str,
+        hook: str,
+        context_notes: str = "",
+    ) -> Dict[str, str]:
         """A08 Agent: Generates high-converting Instagram caption, viral hashtags, and Shorts title."""
+        cta_hint = "Follow @hritiksingh_8 for daily GTA 6 madness & rate this 1-10!"
+        banned_hint = ""
+        try:
+            from src.analytics.evolutionary_brain import EvolutionaryBrain
+            strat = EvolutionaryBrain().get_current_strategy()
+            if strat.get("primary_cta"):
+                cta_hint = strat["primary_cta"]
+            banned = strat.get("banned_copy_patterns") or []
+            if banned:
+                banned_hint = f" Do NOT use phrases like {', '.join(banned[:5])}."
+        except Exception:
+            pass
+
         system_prompt = (
-            "You are a social media manager for top gaming creators. "
-            "Generate an engaging 1-sentence Instagram Reel caption, 5 viral hashtags, and a 50-character YouTube Shorts title. "
+            "You are an elite social growth strategist for GTA 6 / gaming Instagram Reels & Shorts. "
+            "Generate a scroll-stopping hook sentence referencing what happens, a natural follower/comment CTA "
+            f"({cta_hint}), 8 niche hashtags (#GTA6 #ViceCity etc.), and a <60 char YouTube Shorts title.{banned_hint} "
             "Respond in JSON format: {\"caption\": \"...\", \"hashtags\": \"...\", \"title\": \"...\"}"
         )
-        user_prompt = f"Creator: {creator_name}, Game: {game}, Hook: {hook}"
+        user_prompt = (
+            f"Creator: {creator_name}, Game: {game}, Hook: {hook}\n"
+            f"Transcript snippet: {(context_notes or '')[:300]}"
+        )
         try:
             res = self.generate_chat(
                 messages=[
@@ -202,10 +236,9 @@ class GroqPool:
                     {"role": "user", "content": user_prompt},
                 ],
                 agent_role="A08_COPYWRITER",
-                max_tokens=150,
-                temperature=0.7,
+                max_tokens=180,
+                temperature=0.75,
             )
-            # Find JSON in response
             start = res.find("{")
             end = res.rfind("}") + 1
             if start >= 0 and end > start:
@@ -214,7 +247,46 @@ class GroqPool:
             pass
 
         return {
-            "title": f"{creator_name} - {hook}",
-            "caption": f"Watch {creator_name} pull this off live! Did he really just do that? Drop a comment below.",
-            "hashtags": f"#{game.replace(' ', '')} #{creator_name.replace(' ', '')} #GamingClips #GamingMoments #Reels",
+            "title": f"{creator_name} | {hook} #Shorts",
+            "caption": f"{hook}\n\n{creator_name} just pulled off an unreal moment in {game}! {cta_hint}",
+            "hashtags": f"#{game.replace(' ', '')} #ViceCity #{creator_name.replace(' ', '')} #GamingReels #PS5 #RockstarGames",
         }
+
+    def synthesize_evolution_rules(
+        self,
+        owned_audit: Dict[str, Any],
+        competitor_intel: Dict[str, Any],
+    ) -> List[str]:
+        """A11_FEEDBACK_LEARNER: Distill 3 concise, in-niche optimization rules from owned vs competitor data."""
+        bench = owned_audit.get("benchmark") or {}
+        top_hooks = (owned_audit.get("top_hooks") or [])[:4]
+        low_hooks = (owned_audit.get("low_hooks") or [])[:4]
+        comp_shorts = (competitor_intel.get("top_competitor_shorts") or [])[:4]
+
+        prompt = (
+            f"Owned IG Avg Likes={bench.get('avg_likes', 0)}, Views={bench.get('avg_views', 0)}, "
+            f"Shares={bench.get('avg_shares', 0)}, WatchMs={bench.get('avg_watch_time_ms', 0)}.\n"
+            f"Top own hooks: {top_hooks}\n"
+            f"Weak own hooks: {low_hooks}\n"
+            f"Competitor optimal duration={competitor_intel.get('optimal_duration_sec', 28)}s, samples={comp_shorts}\n\n"
+            "Return STRICTLY a JSON list of 3 short, specific editing/copy rules for GTA 6 Reels (max 15 words each) to gain followers & views."
+        )
+        try:
+            res = self.generate_chat(
+                messages=[
+                    {"role": "system", "content": "You are a data-driven Gaming Reels growth scientist. Return ONLY a JSON array of 3 strings."},
+                    {"role": "user", "content": prompt},
+                ],
+                agent_role="A11_FEEDBACK_LEARNER",
+                max_tokens=160,
+                temperature=0.4,
+            )
+            s = res.find("[")
+            e = res.rfind("]") + 1
+            if s >= 0 and e > s:
+                parsed = json.loads(res[s:e])
+                if isinstance(parsed, list):
+                    return [str(x).strip() for x in parsed[:4] if str(x).strip()]
+        except Exception:
+            pass
+        return []

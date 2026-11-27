@@ -75,16 +75,40 @@ def check_pipeline_health() -> Dict[str, Any]:
     except Exception as e:
         report["errors"].append(f"Instagram Health Check Exception: {e}")
 
-    # 2. YouTube Audit
+    # 2. YouTube Audit (non-fatal warning if IG pipeline is healthy so hourly cron avoids spam loops)
+    yt_warning = None
     try:
         yt = YouTubePublisher()
-        token = yt.refresh_access_token_if_needed()
-        if token:
+        cred = yt.verify_credentials()
+        if cred.get("valid"):
             report["youtube_healthy"] = True
         else:
-            report["errors"].append("YouTube OAuth token could not be refreshed. Check GOOGLE_CLIENT_ID / YOUTUBE_REFRESH_TOKEN.")
+            yt_warning = cred.get("error") or "YouTube OAuth token could not be refreshed (invalid_grant). Re-auth Google OAuth in Production mode."
+            report["warnings"] = [yt_warning]
     except Exception as e:
-        report["errors"].append(f"YouTube Health Check Exception: {e}")
+        yt_warning = f"YouTube Health Check Exception: {e}"
+        report["warnings"] = [yt_warning]
+
+    # 3. Resilient Watchdog Leak Cleanup + Lease Recovery & Evolutionary Self-Learning Audit
+    try:
+        from src.supervisor.resilient_watchdog import resilient_watchdog
+        from src.analytics.evolutionary_brain import EvolutionaryBrain
+        clean_stats = resilient_watchdog.cleanup_leak_proof_storage()
+        recovered = resilient_watchdog.recover_expired_leases()
+        evo = EvolutionaryBrain().evaluate_and_evolve(force_competitor_refresh=False)
+        report["self_healing"] = {
+            "cleanup": clean_stats,
+            "leases_recovered": recovered,
+        }
+        report["self_learning"] = {
+            "generation": evo.get("generation"),
+            "status": evo.get("status"),
+            "vitality_score": evo.get("vitality_score"),
+            "insights_enabled": ((evo.get("owned_audit") or {}).get("account") or {}).get("insights_enabled"),
+            "tier1_insights_count": ((evo.get("owned_audit") or {}).get("benchmark") or {}).get("tier1_insights_count", 0),
+        }
+    except Exception as evo_err:
+        report["warnings"] = report.get("warnings", []) + [f"Self-learning/healing note: {evo_err}"]
 
     # 3. Database Ledger Backlog Audit
     try:

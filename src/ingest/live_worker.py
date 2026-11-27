@@ -106,10 +106,24 @@ _YTDLP_MIN_INTERVAL_SEC = 5  # Throttled between any two yt-dlp calls globally
 
 class LiveIngestWorker:
     def __init__(self, probe: Optional[MediaProbe] = None, ffmpeg_bin: Optional[str] = None):
+        from src.core.safe_subprocess import resolve_binary
         init_db()
         self.probe = probe or MediaProbe()
-        self.ffmpeg_bin = ffmpeg_bin or settings.ffmpeg_binary
-        self.ytdlp_bin = shutil.which("yt-dlp") or r"C:\Users\rudra\AppData\Local\Programs\Python\Python313\Scripts\yt-dlp.EXE"
+        self.ffmpeg_bin = resolve_binary(ffmpeg_bin or settings.ffmpeg_binary, "ffmpeg")
+        self.ytdlp_bin = resolve_binary("yt-dlp", r"C:\Users\rudra\AppData\Local\Programs\Python\Python313\Scripts\yt-dlp.EXE")
+
+    @staticmethod
+    def _cleanup_partial_outputs(target_file: Path) -> None:
+        """Delete orphaned .part, .ytdl, or incomplete download slices on failure."""
+        try:
+            parent = target_file.parent
+            stem = target_file.stem
+            if parent.exists():
+                for candidate in parent.glob(f"{stem}*"):
+                    if candidate.is_file():
+                        candidate.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     def fetch_stream_sample(self, url: str, output_dir: Path, section_range: str = "*00:15:00-00:16:15") -> Path:
         """
@@ -209,7 +223,9 @@ class LiveIngestWorker:
         has_cookies = bool(temp_cookies and temp_cookies.exists() and temp_cookies.stat().st_size > 500)
 
         # 3. Primary Method: Direct yt-dlp slice with visionos,ios,web and bgutil-pot (via Cloudflare WARP if active)
-        if os.path.exists(self.ytdlp_bin) and (url.startswith("http://") or url.startswith("https://")):
+        from src.core.safe_subprocess import run_safe
+        has_ytdlp = bool(self.ytdlp_bin and (shutil.which(self.ytdlp_bin) or os.path.exists(self.ytdlp_bin)))
+        if has_ytdlp and (url.startswith("http://") or url.startswith("https://")):
             local_warp = [p for p in candidate_proxies if "127.0.0.1" in p]
             warp_proxy = local_warp[0] if local_warp else None
 
@@ -272,7 +288,7 @@ class LiveIngestWorker:
                             wait = _YTDLP_MIN_INTERVAL_SEC - elapsed
                             time.sleep(wait)
                         _ytdlp_last_call_time = time.monotonic()
-                        res_cookie = subprocess.run(cmd_cookie_direct, capture_output=True, text=True, errors="replace", timeout=120)
+                        res_cookie = run_safe(cmd_cookie_direct, timeout_sec=120.0)
 
                     actual_file = _find_actual_output(target_file)
                     if res_cookie.returncode == 0 and actual_file:
@@ -284,8 +300,9 @@ class LiveIngestWorker:
                             return actual_file
                         else:
                             logger.warning(f"[INGEST] Direct capture file invalid/too short ({probe_check.get('duration_ms', 0)}ms)")
-                            actual_file.unlink(missing_ok=True)
+                            self._cleanup_partial_outputs(target_file)
                     else:
+                        self._cleanup_partial_outputs(target_file)
                         err_full = res_cookie.stderr or ""
                         err_snip = err_full[-250:]
                         logger.warning(f"[INGEST] Direct slice ({proxy_str}, cookies={'yes' if is_cookie else 'no'}) returned code {res_cookie.returncode}: {err_snip}")
@@ -310,7 +327,7 @@ class LiveIngestWorker:
         # Sentinel: if all proxies are dead (402), we try without proxy as last resort
         all_proxies_dead = False
         dead_proxy_count = 0
-        if os.path.exists(self.ytdlp_bin) and (url.startswith("http://") or url.startswith("https://")):
+        if has_ytdlp and (url.startswith("http://") or url.startswith("https://")):
             for p_idx, current_proxy in enumerate(candidate_proxies):
                 # Determine auth strategies for this proxy: first with cookies (if any), then without cookies
                 strategies = []
@@ -343,7 +360,7 @@ class LiveIngestWorker:
                                 logger.info(f"[RateGuard] Throttling yt-dlp — waiting {wait:.1f}s before next call")
                                 time.sleep(wait)
                             _ytdlp_last_call_time = time.monotonic()
-                            res_nat = subprocess.run(cmd_native, capture_output=True, text=True, errors="replace", timeout=180)
+                            res_nat = run_safe(cmd_native, timeout_sec=180.0)
 
                         actual_file = _find_actual_output(target_file)
                         if res_nat.returncode == 0 and actual_file:
@@ -351,13 +368,15 @@ class LiveIngestWorker:
                                 probe_check = self.probe.probe(str(actual_file))
                                 if probe_check.get("has_video") and probe_check.get("duration_ms", 0) > 10_000:
                                     logger.info(f"Native yt-dlp captured verified footage: {actual_file} ({actual_file.stat().st_size / (1024*1024):.2f} MB)")
+                                    if temp_cookies and temp_cookies.exists():
+                                        temp_cookies.unlink(missing_ok=True)
                                     return actual_file
                                 else:
                                     logger.warning(f"Native yt-dlp file invalid/too short ({probe_check.get('duration_ms', 0)}ms) — trying next")
-                                    actual_file.unlink(missing_ok=True)
+                                    self._cleanup_partial_outputs(target_file)
                             except Exception as p_err:
                                 logger.warning(f"Native yt-dlp probe error: {p_err}")
-                                actual_file.unlink(missing_ok=True)
+                                self._cleanup_partial_outputs(target_file)
                         else:
                             stderr_out = res_nat.stderr if res_nat.stderr else ""
                             # Self-healing: if cookies were rejected or bot verification hit, drop cookies immediately
@@ -401,14 +420,18 @@ class LiveIngestWorker:
                             if elapsed < _YTDLP_MIN_INTERVAL_SEC:
                                 time.sleep(_YTDLP_MIN_INTERVAL_SEC - elapsed)
                             _ytdlp_last_call_time = time.monotonic()
-                            res_direct = subprocess.run(cmd_direct, capture_output=True, text=True, errors="replace", timeout=180)
+                            res_direct = run_safe(cmd_direct, timeout_sec=180.0)
                         actual_file = _find_actual_output(target_file)
                         if res_direct.returncode == 0 and actual_file:
                             probe_check = self.probe.probe(str(actual_file))
                             if probe_check.get("has_video") and probe_check.get("duration_ms", 0) > 10_000:
                                 logger.info(f"[INGEST][DIRECT] yt-dlp direct download succeeded: {actual_file} ({actual_file.stat().st_size / (1024*1024):.2f} MB)")
+                                if temp_cookies and temp_cookies.exists():
+                                    temp_cookies.unlink(missing_ok=True)
                                 return actual_file
+                            self._cleanup_partial_outputs(target_file)
                         else:
+                            self._cleanup_partial_outputs(target_file)
                             stderr_direct = res_direct.stderr or ""
                             if "--cookies" in auth_args_direct and any(sig in stderr_direct for sig in ["cookies are no longer valid", "confirm you're not a bot", "confirm you’re not a bot", "Use --cookies", "from-browser", "LOGIN_REQUIRED"]):
                                 has_cookies = False
@@ -416,6 +439,7 @@ class LiveIngestWorker:
                             logger.warning(f"[INGEST][DIRECT] Direct download also failed: {stderr_direct[-200:]}")
                             break
                     except Exception as de:
+                        self._cleanup_partial_outputs(target_file)
                         logger.warning(f"[INGEST][DIRECT] Direct download exception: {de}")
                         break
 
@@ -440,7 +464,7 @@ class LiveIngestWorker:
                         if elapsed < _YTDLP_MIN_INTERVAL_SEC:
                             time.sleep(_YTDLP_MIN_INTERVAL_SEC - elapsed)
                         _ytdlp_last_call_time = time.monotonic()
-                        res_g = subprocess.run(cmd_g, capture_output=True, text=True, errors="replace", timeout=30)
+                        res_g = run_safe(cmd_g, timeout_sec=35.0)
 
                     if res_g.returncode == 0 and res_g.stdout.strip():
                         stream_urls = res_g.stdout.strip().splitlines()
@@ -487,7 +511,7 @@ class LiveIngestWorker:
                                 str(target_file),
                             ]
 
-                        res_ff = subprocess.run(cmd_ff, capture_output=True, text=True, timeout=120)
+                        res_ff = run_safe(cmd_ff, timeout_sec=120.0)
                         actual_file = _find_actual_output(target_file)
                         if res_ff.returncode == 0 and actual_file:
                             try:
@@ -498,16 +522,19 @@ class LiveIngestWorker:
                                         temp_cookies.unlink(missing_ok=True)
                                     return actual_file
                                 else:
-                                    actual_file.unlink(missing_ok=True)
+                                    self._cleanup_partial_outputs(target_file)
                             except Exception as p_err:
                                 logger.warning(f"Fallback probe error: {p_err}")
-                                actual_file.unlink(missing_ok=True)
+                                self._cleanup_partial_outputs(target_file)
                         else:
+                            self._cleanup_partial_outputs(target_file)
                             logger.warning(f"Fallback FFmpeg direct slice failed (code {res_ff.returncode}) on proxy {current_proxy.split('@')[-1]}")
                 except Exception as eg:
+                    self._cleanup_partial_outputs(target_file)
                     logger.warning(f"Direct stream slice error: {eg}")
 
         # CRITICAL HARD QUALITY GATE: Never return dummy sample footage for social media publishing
+        self._cleanup_partial_outputs(target_file)
         if temp_cookies and temp_cookies.exists():
             temp_cookies.unlink(missing_ok=True)
         raise RuntimeError(f"Unable to download genuine live stream footage from {url}. Cycle aborted to prevent duplicate/dummy posting.")
@@ -551,219 +578,256 @@ class LiveIngestWorker:
                 "render_id": None,
             }
 
-        # 2. Multi-Signal Detection
-        audio_det = AudioDetector(ffmpeg_binary=self.ffmpeg_bin)
-        visual_det = VisualDetector(ffmpeg_binary=self.ffmpeg_bin)
-        boundary_engine = NarrativeBoundaryEngine()
-        fp_filter = FalsePositiveFilter()
-
-        audio_timeline = audio_det.analyze_audio(str(source_media_path))
-        audio_peaks = audio_det.find_audio_peaks(audio_timeline, threshold=0.55)
-        scene_cuts = visual_det.detect_scene_cuts(str(source_media_path))
-        black_frames = visual_det.detect_black_frames(str(source_media_path))
-        freeze_frames = visual_det.detect_freeze_frames(str(source_media_path))
-
-        # Determine peak
-        peak_ms = max(audio_peaks, key=lambda p: p["rms_db"])["timestamp_ms"] if audio_peaks else meta["duration_ms"] // 2
-
-        # 3. Narrative Boundary Expansion
-        boundaries = boundary_engine.expand_event_boundaries(
-            peak_ms=peak_ms,
-            source_duration_ms=meta["duration_ms"],
-            scene_cuts_ms=scene_cuts,
-        )
-
-        # 4. False Positive Filtering
-        is_valid, fp_reason, _ = fp_filter.evaluate_candidate(
-            event_candidate=boundaries,
-            black_frames=black_frames,
-            freeze_frames=freeze_frames,
-            audio_excitement=0.88 if audio_peaks else 0.6,
-            visual_activity=0.80,
-        )
-
-        # 5. Transcription via Groq Whisper with exact word-level millisecond timestamps
-        transcription_engine = GroqTranscriptionEngine(ffmpeg_bin=self.ffmpeg_bin)
-        lang_hint = "hi" if creator_name in ("Mythpat", "CarryisLive", "CarryMinati", "Dattrax Plays", "RakaZone Gaming", "AS Gaming", "8bit Goldy") else None
-
-        start_sec = boundaries["window_start_ms"] / 1000.0
-        duration_sec = boundaries["duration_ms"] / 1000.0
-
-        trans_res = transcription_engine.transcribe_video_interval(
-            video_path=str(source_media_path),
-            start_sec=start_sec,
-            duration_sec=duration_sec,
-            language=lang_hint,
-        )
-        words = trans_res.get("words", [])
-        transcript_text = trans_res.get("text", "")
-
-        # 6. Editorial Copy (Viral Hook, Title, Storytelling Caption)
-        if viral_hook and viral_hook.strip():
-            ai_hook = viral_hook.strip()
-            ai_caption = caption or f"{ai_hook} in GTA 6!"
-            ai_title = title or f"{creator_name} GTA 6 | {ai_hook} #Shorts"
-        else:
-            try:
-                ai_hook = groq_pool.generate_viral_hook(creator_name=creator_name, game=game, context_notes=transcript_text)
-                reels_meta = groq_pool.generate_reels_metadata(creator_name=creator_name, game=game, hook=ai_hook, context_notes=transcript_text)
-                ai_caption = reels_meta.get("caption", f"{creator_name} GTA 6 gameplay moment!")
-                ai_title = f"{creator_name} | {ai_hook} #Shorts"
-            except Exception as gr_err:
-                logger.warning("[LIVE_WORKER] Groq viral hook fallback: %s", gr_err)
-                fb_meta = clip_copy(creator_name, game, boundaries, scene_cuts, peak_ms if audio_peaks else None)
-                ai_hook = fb_meta["hook"]
-                ai_caption = fb_meta["caption"]
-                ai_title = fb_meta["title"]
-
-        # 7. Subtitle Generation (Hormozi Kinetic ASS)
-        ass_sub_path = settings.rendered_dir / f"subs_{trace_id[:8]}.ass"
-        fallback_cues = []
-        if not words:
-            hi_cues = [
-                "BHAI KYA SCENE HAI! 😂",
-                "5-STAR WANTED LEVEL ESCAPE! 🚨",
-                "SECRET LOCATION MIL GAYI! 🤯",
-                "NEXT LEVEL PHYSICS! 😱",
-                "CHALAN KATEGA BHAI! 🤣",
-                "UNREAL VICE CITY GRAPHICS! ✨",
-            ]
-            en_cues = [
-                "5-STAR POLICE ESCAPE! 🚨",
-                "NEXT-GEN GRAPHICS ARE UNREAL! 🔥",
-                "SECRET LOCATION DISCOVERED! 🤯",
-                "HIGH SPEED PURSUIT! ⚡",
-                "INSANE RAGDOLL PHYSICS! 💀",
-                "VICE CITY IS MASSIVE! 🌴",
-            ]
-            cues_list = hi_cues if lang_hint == "hi" else en_cues
-            cut_start = boundaries["window_start_ms"]
-            for idx, cut_t in enumerate(scene_cuts):
-                if cut_start + 1500 <= cut_t <= boundaries["window_end_ms"] - 1500:
-                    rel_ms = cut_t - cut_start
-                    fallback_cues.append({
-                        "start_ms": rel_ms,
-                        "end_ms": rel_ms + 2500,
-                        "text": cues_list[idx % len(cues_list)],
-                    })
-
-        SubtitleGenerator().generate_ass(
-            words=words,
-            output_ass_path=str(ass_sub_path),
-            hook_text=ai_hook,
-            fallback_cues=fallback_cues,
-            hook_duration_ms=7000,
-        )
-
-        # 8. Editorial Planning
-        # If source media is a pre-sliced segment (duration < boundaries["window_end_ms"]),
-        # normalize edit plan boundaries to start from 0 to prevent FFmpeg seeking past EOF
-        local_dur_ms = meta.get("duration_ms", 0) if isinstance(meta, dict) else 0
-        render_boundaries = dict(boundaries)
-        if local_dur_ms > 0 and (boundaries.get("window_start_ms", 0) >= local_dur_ms or boundaries.get("window_end_ms", 0) > local_dur_ms):
-            logger.info(f"Normalizing pre-sliced stream sample: duration {local_dur_ms}ms (mapping start from 0ms)")
-            orig_span = max(15000, boundaries.get("window_end_ms", 60000) - boundaries.get("window_start_ms", 0))
-            render_boundaries["window_start_ms"] = 0
-            render_boundaries["window_end_ms"] = min(local_dur_ms, orig_span)
-
-        planner = EditorialPlanner(canvas_width=1080, canvas_height=1920, fps=60.0)
-        plan_id = f"plan-{uuid.uuid4().hex[:8]}"
-        edit_plan = planner.create_edit_plan(
-            plan_id=plan_id,
-            trace_id=trace_id,
-            event_revision_id="rev-1",
-            media_asset_id=f"asset-{sha256[:8]}",
-            event_candidate=render_boundaries,
-            platform="instagram",
-            layout_mode=layout_mode,
-        )
-
-        # 9. Render Vertical 9:16 Video
-        render_id = f"render-{uuid.uuid4().hex[:8]}"
-        output_mp4_path = settings.rendered_dir / f"{render_id}.mp4"
-        renderer = VideoRenderer(probe=self.probe, ffmpeg_bin=self.ffmpeg_bin)
-        render_meta = renderer.render_clip(
-            source_path=str(source_media_path),
-            output_path=str(output_mp4_path),
-            edit_plan=edit_plan,
-            ass_subtitle_path=str(ass_sub_path) if ass_sub_path.exists() else None,
-            timeout_sec=420,
-        )
-        if ass_sub_path.exists():
-            ass_sub_path.unlink(missing_ok=True)
-
-        # 10. Automated QC Hard Gates & Supervisor
-        hard_gates = HardQualityGates(probe=self.probe, visual_detector=visual_det)
-        judge = EditorialJudge()
-        supervisor = QCSupervisor(hard_gates=hard_gates, judge=judge)
-        qc_res = supervisor.audit_render(
-            audit_id=f"qc-{uuid.uuid4().hex[:8]}",
-            trace_id=trace_id,
-            render_id=render_id,
-            media_path=str(output_mp4_path),
-            event_candidate=boundaries,
-            edit_plan=edit_plan.model_dump(),
-        )
-        all_hard_pass = all(g.pass_ for g in qc_res.hard_gates)
-
-        # 11. Register in Database
-        with get_db_session() as session:
-            # Register in database
-            repo = Repository(session)
-            creator_key = creator_name.lower().replace(" ", "_")
-            source = repo.create_or_get_source(creator_key, "youtube" if "youtu" in url else "twitch", url, "verified")
-            asset = repo.create_media_asset(
-                storage_ref=str(source_media_path),
-                sha256=sha256,
-                source_id=source.id,
-                source_duration_ms=meta["duration_ms"],
-                rights_status="verified",
-            )
-            rev = EventRevision(
-                event_key=f"ev-{trace_id[:8]}",
-                media_id=asset.id,
-                revision=1,
-                source_start_ms=boundaries["window_start_ms"],
-                source_end_ms=boundaries["window_end_ms"],
-                payload=boundaries,
-                provenance={"detector": "live_worker_v4"},
-            )
-            session.add(rev)
-            session.flush()
-
-            rendered = RenderedAsset(
-                id=render_id,
-                event_revision_id=rev.id,
-                sha256=render_meta["sha256"],
-                output_ref=str(output_mp4_path),
-                target_platform="instagram",
-                qc_state="pass" if all_hard_pass else "failed",
-            )
-            session.add(rendered)
-            session.flush()
-
-            audit = QCAudit(
-                render_id=rendered.id,
-                evaluator_type="deterministic",
-                evaluator_version="v4.0",
-                result=qc_res.model_dump(by_alias=True),
-                is_hard_pass=all_hard_pass,
-            )
-            session.add(audit)
-            session.flush()
-
-        # DISK SAFETY: Delete intermediate raw stream footage immediately after rendering
+        # Pull active evolutionary strategy so every job inherits learned survival parameters
+        active_strategy: Dict[str, Any] = {}
         try:
-            if source_media_path.exists() and "ingest" in str(source_media_path).lower():
-                source_media_path.unlink(missing_ok=True)
-                logger.info(f"[CLEANUP] Deleted intermediate raw footage: {source_media_path.name}")
-        except Exception as cl_err:
-            logger.warning(f"[CLEANUP] Could not delete raw footage {source_media_path}: {cl_err}")
+            from src.analytics.evolutionary_brain import EvolutionaryBrain
+            active_strategy = EvolutionaryBrain().get_current_strategy() or {}
+        except Exception:
+            active_strategy = {}
+
+        target_dur_sec = int(active_strategy.get("target_duration_sec") or 30)
+        min_clip_ms = max(20000, min(30000, target_dur_sec * 1000 - 5000))
+        max_clip_ms = max(min_clip_ms + 8000, min(65000, target_dur_sec * 1000 + 8000))
+
+        sub_cfg = active_strategy.get("subtitle_style") if isinstance(active_strategy.get("subtitle_style"), dict) else {}
+        style_preset = str(sub_cfg.get("preset") or active_strategy.get("subtitle_preset") or "viral_gold")
+        if sub_cfg.get("highlight_color") == "&H0000FFFF" and style_preset == "viral_gold":
+            style_preset = "yellow_pop"
+        words_per_group = int(sub_cfg.get("words_per_group") or 3)
+        sub_font_size = int(sub_cfg.get("font_size") or 80)
+        hook_margin_v = 70 if layout_mode == "split" else 180
+
+        ass_sub_path = settings.rendered_dir / f"subs_{trace_id[:8]}.ass"
+        words: List[Dict[str, Any]] = []
+        transcript_text = ""
+
+        try:
+            # 2. Multi-Signal Detection
+            audio_det = AudioDetector(ffmpeg_binary=self.ffmpeg_bin)
+            visual_det = VisualDetector(ffmpeg_binary=self.ffmpeg_bin)
+            boundary_engine = NarrativeBoundaryEngine(
+                min_duration_ms=min_clip_ms,
+                max_duration_ms=max_clip_ms,
+            )
+            fp_filter = FalsePositiveFilter()
+
+            audio_timeline = audio_det.analyze_audio(str(source_media_path))
+            audio_peaks = audio_det.find_audio_peaks(audio_timeline, threshold=0.55)
+            scene_cuts = visual_det.detect_scene_cuts(str(source_media_path))
+            black_frames = visual_det.detect_black_frames(str(source_media_path))
+            freeze_frames = visual_det.detect_freeze_frames(str(source_media_path))
+
+            # Determine peak
+            peak_ms = max(audio_peaks, key=lambda p: p["rms_db"])["timestamp_ms"] if audio_peaks else meta["duration_ms"] // 2
+
+            # 3. Narrative Boundary Expansion
+            boundaries = boundary_engine.expand_event_boundaries(
+                peak_ms=peak_ms,
+                source_duration_ms=meta["duration_ms"],
+                scene_cuts_ms=scene_cuts,
+            )
+
+            # 4. False Positive Filtering
+            is_valid, fp_reason, _ = fp_filter.evaluate_candidate(
+                event_candidate=boundaries,
+                black_frames=black_frames,
+                freeze_frames=freeze_frames,
+                audio_excitement=0.88 if audio_peaks else 0.6,
+                visual_activity=0.80,
+            )
+
+            # 5. Transcription via Groq Whisper with exact word-level millisecond timestamps
+            transcription_engine = GroqTranscriptionEngine(ffmpeg_bin=self.ffmpeg_bin)
+            hindi_creators = {
+                "Mythpat", "CarryisLive", "CarryMinati", "Dattrax Plays",
+                "RakaZone Gaming", "AS Gaming", "8bit Goldy", "Techno Gamerz",
+                "Live Insaan", "Triggered Insaan", "Total Gaming", "Scout",
+                "Mortal", "Dynamo Gaming", "Payal Gaming",
+            }
+            lang_hint = "hi" if creator_name in hindi_creators else None
+
+            start_sec = boundaries["window_start_ms"] / 1000.0
+            duration_sec = boundaries["duration_ms"] / 1000.0
+
+            trans_res = transcription_engine.transcribe_video_interval(
+                video_path=str(source_media_path),
+                start_sec=start_sec,
+                duration_sec=duration_sec,
+                language=lang_hint,
+            )
+            words = trans_res.get("words", [])
+            transcript_text = trans_res.get("text", "")
+
+            # 6. Editorial Copy (Viral Hook, Title, Storytelling Caption)
+            if viral_hook and viral_hook.strip():
+                ai_hook = viral_hook.strip()
+                ai_caption = caption or f"{ai_hook} in GTA 6!"
+                ai_title = title or f"{creator_name} GTA 6 | {ai_hook} #Shorts"
+            else:
+                try:
+                    ai_hook = groq_pool.generate_viral_hook(creator_name=creator_name, game=game, context_notes=transcript_text)
+                    reels_meta = groq_pool.generate_reels_metadata(creator_name=creator_name, game=game, hook=ai_hook, context_notes=transcript_text)
+                    ai_caption = reels_meta.get("caption", f"{creator_name} GTA 6 gameplay moment!")
+                    ai_title = f"{creator_name} | {ai_hook} #Shorts"
+                except Exception as gr_err:
+                    logger.warning("[LIVE_WORKER] Groq viral hook fallback: %s", gr_err)
+                    fb_meta = clip_copy(creator_name, game, boundaries, scene_cuts, peak_ms if audio_peaks else None)
+                    ai_hook = fb_meta["hook"]
+                    ai_caption = fb_meta["caption"]
+                    ai_title = fb_meta["title"]
+
+            # 7. Subtitle Generation (Hormozi Kinetic ASS + Evolved Styling)
+            fallback_cues = []
+            if not words:
+                hi_cues = [
+                    "BHAI KYA SCENE HAI! 😂",
+                    "5-STAR WANTED LEVEL ESCAPE! 🚨",
+                    "SECRET LOCATION MIL GAYI! 🤯",
+                    "NEXT LEVEL PHYSICS! 😱",
+                    "CHALAN KATEGA BHAI! 🤣",
+                    "UNREAL VICE CITY GRAPHICS! ✨",
+                ]
+                en_cues = [
+                    "5-STAR POLICE ESCAPE! 🚨",
+                    "NEXT-GEN GRAPHICS ARE UNREAL! 🔥",
+                    "SECRET LOCATION DISCOVERED! 🤯",
+                    "HIGH SPEED PURSUIT! ⚡",
+                    "INSANE RAGDOLL PHYSICS! 💀",
+                    "VICE CITY IS MASSIVE! 🌴",
+                ]
+                cues_list = hi_cues if lang_hint == "hi" else en_cues
+                cut_start = boundaries["window_start_ms"]
+                for idx, cut_t in enumerate(scene_cuts):
+                    if cut_start + 1500 <= cut_t <= boundaries["window_end_ms"] - 1500:
+                        rel_ms = cut_t - cut_start
+                        fallback_cues.append({
+                            "start_ms": rel_ms,
+                            "end_ms": rel_ms + 2500,
+                            "text": cues_list[idx % len(cues_list)],
+                        })
+
+            SubtitleGenerator().generate_ass(
+                words=words,
+                output_ass_path=str(ass_sub_path),
+                hook_text=ai_hook,
+                style_preset=style_preset,
+                words_per_group=words_per_group,
+                fallback_cues=fallback_cues,
+                hook_duration_ms=7000,
+                hook_margin_v=hook_margin_v,
+                font_size=sub_font_size,
+            )
+
+            # 8. Editorial Planning
+            local_dur_ms = meta.get("duration_ms", 0) if isinstance(meta, dict) else 0
+            render_boundaries = dict(boundaries)
+            if local_dur_ms > 0 and (boundaries.get("window_start_ms", 0) >= local_dur_ms or boundaries.get("window_end_ms", 0) > local_dur_ms):
+                logger.info(f"Normalizing pre-sliced stream sample: duration {local_dur_ms}ms (mapping start from 0ms)")
+                orig_span = max(15000, boundaries.get("window_end_ms", 60000) - boundaries.get("window_start_ms", 0))
+                render_boundaries["window_start_ms"] = 0
+                render_boundaries["window_end_ms"] = min(local_dur_ms, orig_span)
+
+            planner = EditorialPlanner(canvas_width=1080, canvas_height=1920, fps=60.0)
+            plan_id = f"plan-{uuid.uuid4().hex[:8]}"
+            edit_plan = planner.create_edit_plan(
+                plan_id=plan_id,
+                trace_id=trace_id,
+                event_revision_id="rev-1",
+                media_asset_id=f"asset-{sha256[:8]}",
+                event_candidate=render_boundaries,
+                platform="instagram",
+                layout_mode=layout_mode,
+            )
+
+            # 9. Render Vertical 9:16 Video
+            render_id = f"render-{uuid.uuid4().hex[:8]}"
+            output_mp4_path = settings.rendered_dir / f"{render_id}.mp4"
+            renderer = VideoRenderer(probe=self.probe, ffmpeg_bin=self.ffmpeg_bin)
+            render_meta = renderer.render_clip(
+                source_path=str(source_media_path),
+                output_path=str(output_mp4_path),
+                edit_plan=edit_plan,
+                ass_subtitle_path=str(ass_sub_path) if ass_sub_path.exists() else None,
+                timeout_sec=420,
+            )
+
+            # 10. Automated QC Hard Gates & Supervisor
+            hard_gates = HardQualityGates(probe=self.probe, visual_detector=visual_det)
+            judge = EditorialJudge()
+            supervisor = QCSupervisor(hard_gates=hard_gates, judge=judge)
+            qc_res = supervisor.audit_render(
+                audit_id=f"qc-{uuid.uuid4().hex[:8]}",
+                trace_id=trace_id,
+                render_id=render_id,
+                media_path=str(output_mp4_path),
+                event_candidate=boundaries,
+                edit_plan=edit_plan.model_dump(),
+            )
+            all_hard_pass = all(g.pass_ for g in qc_res.hard_gates)
+
+            # 11. Register in Database
+            with get_db_session() as session:
+                repo = Repository(session)
+                creator_key = creator_name.lower().replace(" ", "_")
+                source = repo.create_or_get_source(creator_key, "youtube" if "youtu" in url else "twitch", url, "verified")
+                asset = repo.create_media_asset(
+                    storage_ref=str(source_media_path),
+                    sha256=sha256,
+                    source_id=source.id,
+                    source_duration_ms=meta["duration_ms"],
+                    rights_status="verified",
+                )
+                rev = EventRevision(
+                    event_key=f"ev-{trace_id[:8]}",
+                    media_id=asset.id,
+                    revision=1,
+                    source_start_ms=boundaries["window_start_ms"],
+                    source_end_ms=boundaries["window_end_ms"],
+                    payload=boundaries,
+                    provenance={"detector": "live_worker_v4"},
+                )
+                session.add(rev)
+                session.flush()
+
+                rendered = RenderedAsset(
+                    id=render_id,
+                    event_revision_id=rev.id,
+                    sha256=render_meta["sha256"],
+                    output_ref=str(output_mp4_path),
+                    target_platform="instagram",
+                    qc_state="pass" if all_hard_pass else "failed",
+                )
+                session.add(rendered)
+                session.flush()
+
+                audit = QCAudit(
+                    render_id=rendered.id,
+                    evaluator_type="deterministic",
+                    evaluator_version="v4.0",
+                    result=qc_res.model_dump(by_alias=True),
+                    is_hard_pass=all_hard_pass,
+                )
+                session.add(audit)
+                session.flush()
+        finally:
+            # LEAK-PROOF DISK SAFETY: Always unlink intermediate ASS & raw ingest slices even on exception/QC failure
+            try:
+                if ass_sub_path.exists():
+                    ass_sub_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            try:
+                if source_media_path.exists() and "ingest" in str(source_media_path).lower():
+                    source_media_path.unlink(missing_ok=True)
+                    logger.info(f"[CLEANUP] Deleted intermediate raw footage: {source_media_path.name}")
+            except Exception as cl_err:
+                logger.warning(f"[CLEANUP] Could not delete raw footage {source_media_path}: {cl_err}")
 
         yt_publish_info = None
         if publish_to_youtube and all_hard_pass and is_valid:
             try:
-                from src.publishing.publishers import YouTubePublisher
+                from src.publishing.publishers import YouTubePublisher, TokenInvalidError
                 yt_pub = YouTubePublisher()
                 yt_title = ai_title
                 yt_desc = f"{ai_caption}\n\nStream: {url}\nClipped by ViceDesk 24/7 AI Intelligence."
@@ -774,6 +838,9 @@ class LiveIngestWorker:
                     privacy_status="public",
                 )
                 logger.info(f"Published to YouTube Shorts: {yt_publish_info.get('video_url')}")
+            except TokenInvalidError as te:
+                logger.warning(f"YouTube OAuth invalid/expired; skipping Shorts mirror cleanly: {te}")
+                yt_publish_info = {"status": "OAUTH_EXPIRED", "error": str(te)}
             except Exception as e:
                 logger.warning(f"Auto-upload to YouTube Shorts failed: {e}")
                 yt_publish_info = {"status": "FAILED", "error": str(e)}
@@ -795,5 +862,9 @@ class LiveIngestWorker:
             "caption": ai_caption,
             "words_count": len(words),
             "transcript": transcript_text,
+            "layout_mode": layout_mode,
+            "subtitle_preset": style_preset,
+            "target_duration_sec": target_dur_sec,
+            "strategy_generation": int(active_strategy.get("generation") or 1),
             "youtube_publish": yt_publish_info,
         }

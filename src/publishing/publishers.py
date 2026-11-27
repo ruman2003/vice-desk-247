@@ -1,8 +1,10 @@
 """
 YouTube and Instagram API Publishers with real Meta Graph API v19.0 integration,
-OAuth 190 token health checking, quota awareness, and automated container status polling.
+OAuth 190 token health checking, transient backoff retries, pre-handoff URL
+verification, and automated container status polling.
 Falls back safely to deterministic dry-run mode when credentials are not configured.
 """
+import logging
 import uuid
 import time
 import json
@@ -14,13 +16,18 @@ import urllib.parse
 from typing import Dict, Any, Optional, List
 from src.config import settings
 
+logger = logging.getLogger(__name__)
+
+_TRANSIENT_META_CODES = {1, 2, 4, 17, 341}
+_TRANSIENT_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+
 
 class PublishingError(Exception):
     pass
 
 
 class TokenInvalidError(PublishingError):
-    """Raised when Meta OAuth error 190 (token expired or invalidated) occurs."""
+    """Raised when Meta OAuth error 190 or Google OAuth invalid_grant occurs."""
     pass
 
 
@@ -33,17 +40,21 @@ class YouTubePublisher:
     def __init__(self, access_token: Optional[str] = None):
         self.access_token = access_token or os.environ.get("YOUTUBE_ACCESS_TOKEN", "")
         self.quota_used: int = 0
+        self.last_auth_error: Optional[str] = None
+        self.token_invalid: bool = False
 
-    def refresh_access_token_if_needed(self) -> str:
+    def refresh_access_token_if_needed(self, raise_on_error: bool = False) -> str:
         """
         Uses refresh_token with client_id and client_secret to automatically fetch
         a fresh access token from Google OAuth 2.0 without human intervention.
+        Clears stale access_token and records explicit auth errors on invalid_grant.
         """
         refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN", "")
         client_id = os.environ.get("GOOGLE_CLIENT_ID", "")
         client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "")
 
         if not (refresh_token and client_id and client_secret):
+            self.last_auth_error = "Missing YOUTUBE_REFRESH_TOKEN, GOOGLE_CLIENT_ID, or GOOGLE_CLIENT_SECRET"
             return self.access_token
 
         data = urllib.parse.urlencode({
@@ -61,10 +72,66 @@ class YouTubePublisher:
                 if new_tok:
                     self.access_token = new_tok
                     os.environ["YOUTUBE_ACCESS_TOKEN"] = new_tok
+                    self.last_auth_error = None
+                    self.token_invalid = False
                     return new_tok
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+                err_json = json.loads(err_body)
+                err_code = err_json.get("error", f"HTTP_{e.code}")
+                err_desc = err_json.get("error_description", err_body)
+            except Exception:
+                err_code = f"HTTP_{e.code}"
+                err_desc = err_body or str(e)
+
+            self.token_invalid = True
+            self.access_token = ""
+            os.environ.pop("YOUTUBE_ACCESS_TOKEN", None)
+            self.last_auth_error = f"Google OAuth refresh rejected ({err_code}): {err_desc}"
+            logger.warning("[YOUTUBE] %s", self.last_auth_error)
+            if raise_on_error:
+                raise TokenInvalidError(self.last_auth_error)
+            return ""
         except Exception as e:
-            pass
+            self.last_auth_error = f"YouTube OAuth refresh network error: {e}"
+            logger.warning("[YOUTUBE] %s", self.last_auth_error)
+            if raise_on_error:
+                raise PublishingError(self.last_auth_error)
         return self.access_token
+
+    def verify_credentials(self) -> Dict[str, Any]:
+        """Verify live YouTube OAuth + Data API channel access without throwing."""
+        tok = self.refresh_access_token_if_needed(raise_on_error=False)
+        if not tok:
+            return {
+                "valid": False,
+                "status": "TOKEN_INVALID" if self.token_invalid else "NOT_CONFIGURED",
+                "error": self.last_auth_error or "No YouTube access token available",
+            }
+        req = urllib.request.Request(
+            "https://www.googleapis.com/youtube/v3/channels?part=id,snippet,statistics&mine=true",
+            headers={"Authorization": f"Bearer {tok}"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                items = data.get("items") or []
+                if not items:
+                    return {"valid": True, "status": "CONNECTED_NO_CHANNEL", "error": None}
+                ch = items[0]
+                return {
+                    "valid": True,
+                    "status": "CONNECTED",
+                    "channel_id": ch.get("id"),
+                    "title": (ch.get("snippet") or {}).get("title"),
+                    "statistics": ch.get("statistics") or {},
+                    "error": None,
+                }
+        except Exception as exc:
+            return {"valid": False, "status": "API_ERROR", "error": str(exc)}
 
     def upload_short(
         self,
@@ -77,13 +144,19 @@ class YouTubePublisher:
     ) -> Dict[str, Any]:
         """
         Uploads vertical video directly to YouTube as a Shorts video via YouTube Data API v3 resumable upload.
-        Automatically retries with a fresh token if 401 Unauthorized occurs.
+        Automatically refreshes expired access tokens on 401 and fails clearly on revoked OAuth (invalid_grant).
         """
-        if not self.access_token:
-            self.refresh_access_token_if_needed()
+        if not self.access_token and not self.token_invalid:
+            self.refresh_access_token_if_needed(raise_on_error=False)
+
+        if self.token_invalid:
+            raise TokenInvalidError(
+                self.last_auth_error
+                or "YouTube OAuth refresh token invalid_grant; re-authorize in Google Cloud Production mode."
+            )
 
         if not self.access_token:
-            # Deterministic dry run if no access token
+            # Deterministic dry run if no credentials configured
             remote_id = f"yt-short-{uuid.uuid4().hex[:12]}"
             return {
                 "destination": "youtube",
@@ -131,7 +204,7 @@ class YouTubePublisher:
                     raise PublishingError("Google API did not return an upload Location URL.")
         except urllib.error.HTTPError as e:
             if e.code == 401 and retry_on_401:
-                self.refresh_access_token_if_needed()
+                self.refresh_access_token_if_needed(raise_on_error=True)
                 return self.upload_short(
                     video_path=video_path,
                     title=title,
@@ -140,42 +213,55 @@ class YouTubePublisher:
                     privacy_status=privacy_status,
                     retry_on_401=False,
                 )
-            err_body = e.read().decode("utf-8")
+            err_body = e.read().decode("utf-8", errors="replace")
             raise PublishingError(f"YouTube Upload Initialization failed: {err_body}")
 
-        # Step 2: Stream Video Content to Resumable URL
-        try:
-            with open(vpath, "rb") as vf:
-                video_bytes = vf.read()
+        # Step 2: Stream Video Content to Resumable URL with transient retry
+        with open(vpath, "rb") as vf:
+            video_bytes = vf.read()
 
-            upload_req = urllib.request.Request(
-                upload_url,
-                data=video_bytes,
-                headers={
-                    "Content-Type": "video/mp4",
-                    "Content-Length": str(file_size),
-                },
-                method="PUT"
-            )
-            with urllib.request.urlopen(upload_req, timeout=120) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                video_id = data.get("id")
-                if not video_id:
-                    raise PublishingError(f"No video ID returned from YouTube: {data}")
+        last_err = None
+        for attempt in range(2):
+            try:
+                upload_req = urllib.request.Request(
+                    upload_url,
+                    data=video_bytes,
+                    headers={
+                        "Content-Type": "video/mp4",
+                        "Content-Length": str(file_size),
+                    },
+                    method="PUT",
+                )
+                with urllib.request.urlopen(upload_req, timeout=120) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    video_id = data.get("id")
+                    if not video_id:
+                        raise PublishingError(f"No video ID returned from YouTube: {data}")
 
-                self.quota_used += 1600
-                return {
-                    "destination": "youtube",
-                    "remote_id": video_id,
-                    "video_url": f"https://youtube.com/shorts/{video_id}",
-                    "status": "PUBLISHED",
-                    "privacy_status": privacy_status,
-                    "account_ref": account_ref,
-                    "quota_units_consumed": 1600,
-                }
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8")
-            raise PublishingError(f"YouTube Video Upload failed: {err_body}")
+                    self.quota_used += 1600
+                    return {
+                        "destination": "youtube",
+                        "remote_id": video_id,
+                        "video_url": f"https://youtube.com/shorts/{video_id}",
+                        "status": "PUBLISHED",
+                        "privacy_status": privacy_status,
+                        "account_ref": account_ref,
+                        "quota_units_consumed": 1600,
+                    }
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode("utf-8", errors="replace")
+                last_err = PublishingError(f"YouTube Video Upload failed (HTTP {e.code}): {err_body}")
+                if e.code in _TRANSIENT_HTTP_CODES and attempt == 0:
+                    time.sleep(3.0)
+                    continue
+                raise last_err
+            except Exception as e:
+                last_err = PublishingError(f"YouTube Video Upload failed: {e}")
+                if attempt == 0:
+                    time.sleep(3.0)
+                    continue
+                raise last_err
+        raise last_err or PublishingError("YouTube Video Upload failed")
 
 
 class InstagramPublisher:
@@ -355,6 +441,114 @@ class InstagramPublisher:
             })
         return results
 
+    def _meta_request(
+        self,
+        url: str,
+        data: Optional[bytes] = None,
+        method: str = "GET",
+        timeout: int = 30,
+        max_retries: int = 3,
+    ) -> Dict[str, Any]:
+        """Execute Meta Graph API request with transient rate-limit and network retries."""
+        headers = {"User-Agent": "ViceDeskPublisher/2.0"}
+        last_exc: Optional[Exception] = None
+
+        for attempt in range(max_retries + 1):
+            try:
+                req = urllib.request.Request(url, data=data, headers=headers, method=method)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode("utf-8", errors="replace")
+                if '"code":190' in err_body or '"code": 190' in err_body or "Error validating access token" in err_body:
+                    raise TokenInvalidError(f"Instagram access token expired or invalid (Error 190): {err_body}")
+
+                is_transient = False
+                try:
+                    err_obj = json.loads(err_body).get("error", {})
+                    code = int(err_obj.get("code") or 0)
+                    is_transient = bool(err_obj.get("is_transient")) or (code in _TRANSIENT_META_CODES)
+                except Exception:
+                    pass
+
+                if (is_transient or e.code in _TRANSIENT_HTTP_CODES) and attempt < max_retries:
+                    delay = min(30.0, 2.0 * (2 ** attempt))
+                    logger.warning("[INSTAGRAM] Transient HTTP %s / Meta backoff %.1fs (attempt %d): %s", e.code, delay, attempt + 1, err_body[:180])
+                    time.sleep(delay)
+                    last_exc = PublishingError(err_body)
+                    continue
+                raise PublishingError(f"Meta Graph API error (HTTP {e.code}): {err_body}")
+            except (urllib.error.URLError, TimeoutError, ConnectionResetError, BrokenPipeError, OSError) as e:
+                if attempt < max_retries:
+                    delay = min(20.0, 1.5 * (2 ** attempt))
+                    logger.warning("[INSTAGRAM] Network retry %.1fs (attempt %d): %s", delay, attempt + 1, e)
+                    time.sleep(delay)
+                    last_exc = e
+                    continue
+                raise PublishingError(f"Meta Graph API network error: {e}")
+        raise PublishingError(f"Meta Graph API request exhausted retries: {last_exc}")
+
+    def verify_token_permissions(self) -> Dict[str, Any]:
+        """
+        Inspect live Meta token permissions, Insights capability, publishing quota,
+        and non-expiring status (System User check) without crashing on partial scopes.
+        """
+        cred = self.verify_credentials()
+        report: Dict[str, Any] = {
+            "connected": bool(cred.get("valid")),
+            "username": cred.get("username"),
+            "account_id": cred.get("instagram_account_id") or self.account_id,
+            "insights_access": False,
+            "publishing_quota_access": False,
+            "never_expires": None,
+            "token_type": None,
+            "scopes": [],
+            "errors": [],
+        }
+        if not self.access_token or self.dry_run:
+            report["errors"].append("Instagram credentials missing or dry_run active")
+            return report
+
+        # 1. Check /debug_token if META_APP_ID & META_APP_SECRET belong to same app
+        app_id = os.environ.get("META_APP_ID", "")
+        app_secret = os.environ.get("META_APP_SECRET", "")
+        if app_id and app_secret:
+            try:
+                dbg_url = (
+                    f"{self.base_url}/debug_token"
+                    f"?input_token={urllib.parse.quote(self.access_token)}"
+                    f"&access_token={app_id}|{app_secret}"
+                )
+                dbg_data = self._meta_request(dbg_url, timeout=12, max_retries=1).get("data", {})
+                if dbg_data:
+                    expires_at = dbg_data.get("expires_at")
+                    report["token_type"] = dbg_data.get("type")
+                    report["scopes"] = dbg_data.get("scopes") or []
+                    report["never_expires"] = (expires_at == 0)
+            except Exception as exc:
+                report["errors"].append(f"debug_token: {exc}")
+
+        # 2. Direct probe of Account Insights endpoint
+        try:
+            ins_url = (
+                f"{self.base_url}/{self.account_id}/insights"
+                f"?metric=reach&period=day&access_token={self.access_token}"
+            )
+            ins_res = self._meta_request(ins_url, timeout=12, max_retries=1)
+            report["insights_access"] = isinstance(ins_res.get("data"), list)
+        except Exception as exc:
+            report["errors"].append(f"insights_probe: {exc}")
+
+        # 3. Direct probe of Content Publishing Limit endpoint
+        try:
+            quota = self.check_publishing_limit()
+            report["publishing_quota_access"] = bool(quota.get("ok"))
+            report["quota_headroom"] = quota.get("headroom")
+        except Exception as exc:
+            report["errors"].append(f"quota_probe: {exc}")
+
+        return report
+
     def check_publishing_limit(self) -> Dict[str, Any]:
         """
         Checks 24-hour publishing limit against Meta content_publishing_limit API.
@@ -364,30 +558,27 @@ class InstagramPublisher:
             return {"quota_usage": 5, "quota_limit": 50, "headroom": 45, "ok": True}
 
         url = f"{self.base_url}/{self.account_id}/content_publishing_limit?fields=config,quota_usage&access_token={self.access_token}"
-        try:
-            req = urllib.request.Request(url, method="GET")
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                usage = data.get("data", [{}])[0].get("quota_usage", 0)
-                config = data.get("data", [{}])[0].get("config", {})
-                limit = config.get("quota_total", 50)
-                headroom = limit - usage
-                if headroom < 3:
-                    raise QuotaExhaustedError(f"Publishing headroom is {headroom}. The queue stops under 3.")
-                return {"quota_usage": usage, "quota_limit": limit, "headroom": headroom, "ok": True}
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8")
-            if "190" in err_body:
-                raise TokenInvalidError("Instagram access token has expired or is invalid (Error 190).")
-            raise PublishingError(f"Failed to check Instagram quota: {err_body}")
+        data = self._meta_request(url, method="GET", timeout=15, max_retries=2)
+        usage = data.get("data", [{}])[0].get("quota_usage", 0)
+        config = data.get("data", [{}])[0].get("config", {})
+        limit = config.get("quota_total", 50)
+        headroom = limit - usage
+        if headroom < 3:
+            raise QuotaExhaustedError(f"Publishing headroom is {headroom}. The queue stops under 3.")
+        return {"quota_usage": usage, "quota_limit": limit, "headroom": headroom, "ok": True}
 
-    def create_reel_container(self, video_url: str, caption: str, account_ref: str) -> str:
+    def create_reel_container(self, video_url: str, caption: str, account_ref: str, verify_url: bool = True) -> str:
         """
         Step 1: Creates Reels media container on Instagram Graph API.
-        `video_url` must be a publicly fetchable URL at publish time.
+        Verifies `video_url` is publicly reachable before invoking Meta Graph API.
         """
         if self.dry_run:
             return f"ig-container-{uuid.uuid4().hex[:12]}"
+
+        if verify_url and str(video_url).startswith(("http://", "https://")):
+            from src.publishing.media_host import verify_public_video_url
+            if not verify_public_video_url(video_url):
+                raise PublishingError(f"Video URL unreachable or invalid MP4 before Meta upload: {video_url}")
 
         # Verify quota first
         self.check_publishing_limit()
@@ -402,26 +593,23 @@ class InstagramPublisher:
             "access_token": self.access_token,
         }).encode("utf-8")
 
-        try:
-            req = urllib.request.Request(url, data=payload, method="POST")
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                container_id = data.get("id")
-                if not container_id:
-                    raise PublishingError(f"No container id in Meta response: {data}")
-                return container_id
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8")
-            if "190" in err_body:
-                raise TokenInvalidError("Instagram access token has expired or is invalid (Error 190).")
-            raise PublishingError(f"Failed to create Instagram Reels container: {err_body}")
+        data = self._meta_request(url, data=payload, method="POST", timeout=30, max_retries=2)
+        container_id = data.get("id")
+        if not container_id:
+            raise PublishingError(f"No container id in Meta response: {data}")
+        return container_id
 
-    def create_story_container(self, video_url: str, account_ref: str) -> str:
+    def create_story_container(self, video_url: str, account_ref: str, verify_url: bool = True) -> str:
         """
         Creates an Instagram Story container for top viral gameplay edits.
         """
         if self.dry_run:
             return f"ig-story-container-{uuid.uuid4().hex[:12]}"
+
+        if verify_url and str(video_url).startswith(("http://", "https://")):
+            from src.publishing.media_host import verify_public_video_url
+            if not verify_public_video_url(video_url):
+                raise PublishingError(f"Story URL unreachable or invalid MP4 before Meta upload: {video_url}")
 
         target_acc = self.account_id or account_ref
         url = f"{self.base_url}/{target_acc}/media"
@@ -431,24 +619,16 @@ class InstagramPublisher:
             "access_token": self.access_token,
         }).encode("utf-8")
 
-        try:
-            req = urllib.request.Request(url, data=payload, method="POST")
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                container_id = data.get("id")
-                if not container_id:
-                    raise PublishingError(f"No container id in Meta Story response: {data}")
-                return container_id
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8")
-            if "190" in err_body:
-                raise TokenInvalidError("Instagram access token has expired or is invalid (Error 190).")
-            raise PublishingError(f"Failed to create Instagram Story container: {err_body}")
+        data = self._meta_request(url, data=payload, method="POST", timeout=30, max_retries=2)
+        container_id = data.get("id")
+        if not container_id:
+            raise PublishingError(f"No container id in Meta Story response: {data}")
+        return container_id
 
-    def poll_container_status(self, container_id: str, max_attempts: int = 15, delay_sec: float = 8.0) -> str:
+    def poll_container_status(self, container_id: str, max_attempts: int = 30, delay_sec: float = 8.0) -> str:
         """
         Step 2: Polls container status until FINISHED or ERROR.
-        Handles transient Meta rate limits (Error 4) gracefully with backoff.
+        Handles transient Meta rate limits and network blips gracefully with backoff.
         """
         if self.dry_run:
             return "FINISHED"
@@ -456,25 +636,14 @@ class InstagramPublisher:
         url = f"{self.base_url}/{container_id}?fields=status_code,status&access_token={self.access_token}"
 
         for attempt in range(max_attempts):
-            try:
-                req = urllib.request.Request(url, method="GET")
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    status_code = data.get("status_code", "").upper()
-                    if status_code == "FINISHED":
-                        return "FINISHED"
-                    elif status_code == "ERROR":
-                        raise PublishingError(f"Meta container processing failed: {data}")
-                    elif status_code in ("IN_PROGRESS", ""):
-                        time.sleep(delay_sec)
-            except urllib.error.HTTPError as e:
-                err_body = e.read().decode("utf-8")
-                if "190" in err_body:
-                    raise TokenInvalidError("Instagram access token has expired or is invalid (Error 190).")
-                if '"code":4' in err_body or "request limit reached" in err_body:
-                    time.sleep(15.0)
-                    continue
-                raise PublishingError(f"Error checking container status: {err_body}")
+            data = self._meta_request(url, method="GET", timeout=15, max_retries=3)
+            status_code = data.get("status_code", "").upper()
+            if status_code == "FINISHED":
+                return "FINISHED"
+            elif status_code == "ERROR":
+                raise PublishingError(f"Meta container processing failed: {data}")
+            elif status_code in ("IN_PROGRESS", ""):
+                time.sleep(delay_sec)
 
         raise PublishingError(f"Timed out waiting for Reel container {container_id} to finish processing.")
 
@@ -498,21 +667,13 @@ class InstagramPublisher:
             "access_token": self.access_token,
         }).encode("utf-8")
 
-        try:
-            req = urllib.request.Request(url, data=payload, method="POST")
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                media_id = data.get("id")
-                if not media_id:
-                    raise PublishingError(f"No media id in publish response: {data}")
-                return {
-                    "destination": "instagram",
-                    "remote_id": media_id,
-                    "status": "CONFIRMED",
-                    "account_ref": target_acc,
-                }
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8")
-            if "190" in err_body:
-                raise TokenInvalidError("Instagram access token has expired or is invalid (Error 190).")
-            raise PublishingError(f"Failed to publish Instagram Reel: {err_body}")
+        data = self._meta_request(url, data=payload, method="POST", timeout=30, max_retries=2)
+        media_id = data.get("id")
+        if not media_id:
+            raise PublishingError(f"No media id in publish response: {data}")
+        return {
+            "destination": "instagram",
+            "remote_id": media_id,
+            "status": "CONFIRMED",
+            "account_ref": target_acc,
+        }

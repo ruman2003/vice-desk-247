@@ -25,6 +25,8 @@ from src.detection.first_time_ledger import FirstTimeLedger
 from src.detection.chat_miner import chat_miner_instance
 from src.detection.stream_scout_agent import StreamScoutAgent
 from src.detection.youtube_scavenger import YouTubeScavenger
+from src.analytics.evolutionary_brain import evolutionary_brain
+from src.supervisor.resilient_watchdog import resilient_watchdog
 
 logger = logging.getLogger("autonomous_worker")
 
@@ -40,7 +42,7 @@ CONTINUOUS_STREAMS = [
     {"creator": "8bit Goldy",     "url": "https://www.youtube.com/watch?v=NdR6owrFWvA", "game": "GTA 6", "lang": "hi", "base_priority": 82},
     {"creator": "AS Gaming",      "url": "https://www.youtube.com/watch?v=u1OGXGfOEI0", "game": "GTA 6", "lang": "hi", "base_priority": 80},
     {"creator": "KreekCraft",     "url": "https://www.youtube.com/watch?v=dy-oCN2NxfA", "game": "GTA 6", "lang": "en", "base_priority": 78},
-    {"creator": "Live Insaan",    "url": "https://www.youtube.com/watch?v=84_m_LgUv3Q", "game": "GTA 6", "lang": "hi", "base_priority": 75},
+    {"creator": "Live Insaan",    "url": "https://www.youtube.com/watch?v=QjbepgVChIA", "game": "GTA 6", "lang": "hi", "base_priority": 75},
     {"creator": "TheRadBrad",     "url": "https://www.youtube.com/watch?v=eEERhKQZWmY", "game": "GTA 6", "lang": "en", "base_priority": 72},
     {"creator": "Dattrax Plays",  "url": "https://www.youtube.com/watch?v=isL0EoUff1A", "game": "GTA 6", "lang": "hi", "base_priority": 70},
     {"creator": "Ducky Reloaded", "url": "https://www.youtube.com/watch?v=XuYm5c0Xfs4", "game": "GTA 6", "lang": "en", "base_priority": 68},
@@ -131,16 +133,26 @@ class AutonomousPublisherDaemon:
         if self.running:
             return
         self.running = True
+        # 1. Start 24/7 Leak-Proof Janitor and recover any deadlocked leases
+        resilient_watchdog.start_background_janitor(interval_sec=600)
+        resilient_watchdog.recover_expired_leases()
+        # 2. Run initial evolutionary survival check
+        try:
+            evolutionary_brain.evaluate_and_evolve()
+        except Exception as e:
+            logger.debug(f"[DAEMON] Evolutionary startup check note: {e}")
+
         self._thread = threading.Thread(
             target=self._run_loop,
             daemon=True,
             name="247_Publisher_v2",
         )
         self._thread.start()
-        logger.info("[DAEMON] 24/7 Autonomous Publisher v2 started (YouTube + Instagram)")
+        logger.info("[DAEMON] 24/7 Autonomous Publisher v2 started (YouTube + Instagram) with 100% Self-Healing Watchdog")
 
     def stop(self):
         self.running = False
+        resilient_watchdog.stop_background_janitor()
 
     def _cleanup_temp_disk_space(self):
         """
@@ -201,6 +213,15 @@ class AutonomousPublisherDaemon:
             # Garbage Collection: Clean temporary raw slices older than 4 hours
             if self.scavenge_counter % 15 == 0:
                 self._cleanup_temp_disk_space()
+
+            # ── Evolutionary Brain Survival Adaptation ──
+            if self.scavenge_counter % 3 == 0:
+                try:
+                    evolutionary_brain.evaluate_and_evolve()
+                except Exception as evo_err:
+                    logger.debug(f"[DAEMON] Evolutionary adaptation note: {evo_err}")
+
+            active_strategy = evolutionary_brain.get_current_strategy()
 
             # Prioritize Curated Historic 'First-Time' events: if ChiefSupervisorAgent is running,
             # let it handle ledger events exclusively to prevent duplicate worker pickup.
@@ -356,14 +377,21 @@ class AutonomousPublisherDaemon:
                     ig_caption = raw_caption
                     if f"Streamer: {creator}" not in ig_caption:
                         ig_caption += f"\n\nStreamer: {creator}"
+                    
+                    # Inject Evolved High-Conversion CTA
+                    primary_cta = active_strategy.get("primary_cta", "👉 Follow @hritiksingh_8 for daily GTA 6 leaks!")
+                    if "@hritiksingh_8" not in ig_caption:
+                        ig_caption += f"\n\n{primary_cta}"
+
                     if "#GTA6" not in ig_caption:
                         ig_caption += "\n\n#GTA6 #ViceCity #GTA6Gameplay #NextGenGaming #GamingReels #Shorts"
 
-                    # Upload to public CDN first (Railway serves /media/)
+                    # Upload/verify public URL via media_host failover before Meta Container handoff
+                    from src.publishing.media_host import upload_video_with_failover
                     video_filename = Path(video_path).name
-                    public_video_url = (
-                        f"https://vice-desk-intelligence-production.up.railway.app/media/{video_filename}"
-                    )
+                    public_video_url = upload_video_with_failover(video_path, prefer_railway=True, verify=True)
+                    if not public_video_url:
+                        public_video_url = resilient_watchdog.get_verified_public_video_url(video_filename)
 
                     container_id = self.ig_publisher.create_reel_container(
                         video_url=public_video_url,
@@ -380,6 +408,20 @@ class AutonomousPublisherDaemon:
                         if not self.ig_publisher.dry_run and str(ig_res.get("remote_id", "")).isdigit():
                             destinations.append("instagram")
                             self.ig_published_count += 1
+                            evolutionary_brain.record_content_genome(
+                                creator=creator,
+                                category=locals().get("category", "VIRAL_MOMENT"),
+                                headline=res.get("title") or hook,
+                                hook_text=res.get("hook") or hook,
+                                layout_mode=res.get("layout_mode", "blur_fill"),
+                                subtitle_preset=res.get("subtitle_preset", "viral_gold"),
+                                target_duration_sec=int(res.get("target_duration_sec") or 30),
+                                actual_duration_sec=float(res.get("duration_ms", 0)) / 1000.0,
+                                words_count=int(res.get("words_count") or 0),
+                                caption=ig_caption,
+                                ig_media_id=str(ig_res.get("remote_id")),
+                                generation=int(res.get("strategy_generation") or 1),
+                            )
                 except Exception as ig_err:
                     logger.warning("[DAEMON] Instagram publish error: %s", str(ig_err)[:200])
 
@@ -466,11 +508,14 @@ class AutonomousPublisherDaemon:
                     time.sleep(5)
                     continue
 
+                from src.publishing.media_host import upload_video_with_failover
                 video_filename = Path(video_path).name
-                public_video_url = f"https://vice-desk-intelligence-production.up.railway.app/media/{video_filename}"
+                public_video_url = upload_video_with_failover(video_path, prefer_railway=True, verify=True) or resilient_watchdog.get_verified_public_video_url(video_filename)
 
                 # 2. Instagram Reels Publish via Meta Graph API
-                ig_caption = f"{res['caption']}\n\nStreamer: {creator}"
+                evo_strategy = evolutionary_brain.get_current_strategy()
+                cta = evo_strategy.get("primary_cta", "👉 Follow @hritiksingh_8 for daily clips!")
+                ig_caption = f"{res['caption']}\n\nStreamer: {creator}\n\n{cta}"
 
                 container_id = self.ig_publisher.create_reel_container(
                     video_url=public_video_url,
@@ -486,6 +531,7 @@ class AutonomousPublisherDaemon:
                     remote_id = ig_res.get("remote_id")
                     if self.ig_publisher.dry_run or not str(remote_id or "").isdigit():
                         logger.warning(f"[BATCH_BLAST] Dry-run or invalid remote_id for {creator} — stopping blast")
+                        Path(video_path).unlink(missing_ok=True)
                         break
                     self.ig_published_count += 1
                     self.ledger.update_event_status(event_id, "PUBLISHED", video_path)
@@ -500,10 +546,12 @@ class AutonomousPublisherDaemon:
                     logger.warning(f"[BATCH_BLAST] Container status={status} for {creator} — skipping")
                     self.ledger.update_event_status(event_id, "FAILED", None)
 
-                # Small cooldown between Instagram posts to protect rate limits
+                Path(video_path).unlink(missing_ok=True)
                 time.sleep(10)
 
             except Exception as e:
+                if locals().get("video_path"):
+                    Path(str(video_path)).unlink(missing_ok=True)
                 logger.error(f"[BATCH_BLAST] Error publishing {creator}: {e}", exc_info=True)
                 time.sleep(4)
 

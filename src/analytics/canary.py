@@ -3,7 +3,7 @@ Canary Rollout and Safe Rollback Manager.
 Guards experimental policy updates by testing on a canary cohort
 with automatic rollback on detected regressions.
 """
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 
 
 class CanaryManager:

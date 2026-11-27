@@ -22,9 +22,12 @@ from src.supervisor.supervisor_instructions import SUPERVISOR_INSTRUCTIONS
 
 logger = logging.getLogger("supervisor_agent")
 
+from src.publishing.media_host import resolve_public_base_url
+
 ALERT_EMAIL = os.environ.get("ALERT_EMAIL", "rudrapratapofficial2.0@gmail.com")
 SENDER_EMAIL = os.environ.get("SMTP_USER", "khushifridayagent@gmail.com")
-PRODUCTION_URL = os.environ.get("RAILWAY_STATIC_URL", "https://vice-desk-intelligence-production.up.railway.app")
+PRODUCTION_URL = resolve_public_base_url()
+LOCAL_SELF_URL = f"http://127.0.0.1:{os.environ.get('PORT', '8000')}"
 
 
 class SupervisorAgent:
@@ -80,9 +83,9 @@ class SupervisorAgent:
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         issues = []
 
-        # 1. Cloud server health
+        # 1. Cloud server health (prefer local loopback inside Railway container)
         try:
-            res = self._get(f"{PRODUCTION_URL}/api/health", timeout=10)
+            res = self._get(f"{LOCAL_SELF_URL}/api/health", timeout=6)
             if res.get("status") != "healthy":
                 issues.append(f"🔴 Server health: {res.get('status', 'unknown')}")
             else:
@@ -92,7 +95,7 @@ class SupervisorAgent:
 
         # 2. Daemon running & auto-revival
         try:
-            daemon = self._get(f"{PRODUCTION_URL}/api/daemon/status", timeout=10)
+            daemon = self._get(f"{LOCAL_SELF_URL}/api/daemon/status", timeout=6)
             if not daemon.get("running"):
                 issues.append("🔴 24/7 Daemon was stopped! Auto-reviving...")
                 try:
@@ -134,7 +137,7 @@ class SupervisorAgent:
 
         # 3. Instagram token
         try:
-            ig = self._get(f"{PRODUCTION_URL}/api/accounts/instagram/status", timeout=10)
+            ig = self._get(f"{LOCAL_SELF_URL}/api/accounts/instagram/status", timeout=8)
             if not ig.get("valid"):
                 issues.append(f"🔴 Instagram token INVALID: {ig.get('message','?')}")
             else:

@@ -26,13 +26,17 @@ if env_file.exists():
     for line in env_file.read_text(encoding="utf-8").splitlines():
         if "=" in line and not line.startswith("#"):
             k, _, v = line.partition("=")
-            os.environ[k.strip()] = v.strip().strip('"')
+            key = k.strip()
+            if key and key not in os.environ:
+                os.environ[key] = v.strip().strip('"')
 
 from src.config import settings
+from src.core.safe_subprocess import ProcessMutex, kill_process_tree
 from src.publishing.publishers import InstagramPublisher
 from src.notifications.alert_manager import FirstSuccessfulProjectAlertManager
 from src.detection.first_time_ledger import FirstTimeLedger
 from src.detection.youtube_scavenger import YouTubeScavenger
+from src.analytics.evolutionary_brain import EvolutionaryBrain
 from scripts.autonomous_feeder import prune_local_disk_cache, prune_supabase_storage
 
 logging.basicConfig(
@@ -180,10 +184,22 @@ class AutonomousSupervisorMaster:
                     else:
                         logger.info(f"Audit OK: Latest reel active ({audit.get('minutes_since_last_reel')}m ago). Link: {audit.get('latest_permalink')}")
 
-                    # Backlog check
+                    # Self-learning feedback cycle + backlog replenishment
+                    try:
+                        evo_res = EvolutionaryBrain().evaluate_and_evolve(force_competitor_refresh=(self.last_gc_time == 0.0))
+                        logger.info(
+                            "[EVOLUTION] Gen %s | Vitality=%.1f (%s) | TargetDur=%ss",
+                            evo_res.get("generation"),
+                            evo_res.get("vitality_score", 0.0),
+                            evo_res.get("status"),
+                            (evo_res.get("active_strategy") or {}).get("target_duration_sec"),
+                        )
+                    except Exception as ee:
+                        logger.warning(f"Evolution cycle note: {ee}")
+
                     self.check_and_replenish_backlog()
 
-                # C. Garbage Collection (Every 6 hours)
+                # C. Garbage Collection & Watchdog (Every 6 hours)
                 if (now_time - self.last_gc_time) > 21600.0:
                     self.last_gc_time = now_time
                     logger.info("Running scheduled 6-hour disk and Supabase storage garbage collection...")
@@ -194,8 +210,8 @@ class AutonomousSupervisorMaster:
 
             except KeyboardInterrupt:
                 logger.info("Supervisor stopped by user interrupt.")
-                if self.feeder_process:
-                    self.feeder_process.terminate()
+                if self.feeder_process and self.feeder_process.pid:
+                    kill_process_tree(self.feeder_process.pid)
                 break
             except Exception as e:
                 logger.error(f"Supervisor cycle exception: {e}", exc_info=True)
@@ -203,5 +219,12 @@ class AutonomousSupervisorMaster:
 
 
 if __name__ == "__main__":
-    supervisor = AutonomousSupervisorMaster()
-    supervisor.run_forever()
+    lock = ProcessMutex(ROOT_DIR / "data" / "supervisor_daemon.lock")
+    if not lock.acquire():
+        logger.info("Supervisor master daemon already running under lock; exiting duplicate instance.")
+        sys.exit(0)
+    try:
+        supervisor = AutonomousSupervisorMaster()
+        supervisor.run_forever()
+    finally:
+        lock.release()

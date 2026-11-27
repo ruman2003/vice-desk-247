@@ -673,7 +673,8 @@ async def upload_media_file(request: Request, filename: str = Query(...)):
         async for chunk in request.stream():
             f.write(chunk)
     size = target_path.stat().st_size
-    host = os.environ.get("PUBLIC_HOST", "https://vice-desk-intelligence-production.up.railway.app")
+    from src.publishing.media_host import resolve_public_base_url
+    host = resolve_public_base_url()
     full_url = f"{host.rstrip('/')}/media/{filename}"
     logger.info(f"[MEDIA_UPLOAD] Uploaded {filename} ({size / (1024*1024):.2f} MB) -> {full_url}")
     return {
@@ -682,5 +683,48 @@ async def upload_media_file(request: Request, filename: str = Query(...)):
         "url": f"/media/{filename}",
         "full_url": full_url,
         "size": size,
+    }
+
+
+# ─── Evolutionary Survival & Self-Healing Watchdog API Endpoints ───
+
+@router.get("/analytics/insights")
+def get_unified_account_insights():
+    """Returns 110% multi-tier Instagram and YouTube performance audit."""
+    from src.analytics.unified_insights import unified_insights_engine
+    return unified_insights_engine.conduct_full_audit()
+
+
+@router.get("/analytics/competitors")
+def get_niche_competitor_intelligence():
+    """Returns niche competitor intelligence patterns and formulas."""
+    from src.analytics.niche_competitor_scout import niche_competitor_scout
+    return niche_competitor_scout.scout_niche_patterns()
+
+
+@router.get("/analytics/evolutionary_strategy")
+def get_active_evolutionary_strategy():
+    """Returns active survival strategy, vitality score, and generation metrics."""
+    from src.analytics.evolutionary_brain import evolutionary_brain
+    return evolutionary_brain.get_current_strategy()
+
+
+@router.post("/analytics/evolve")
+def trigger_evolutionary_adaptation():
+    """Forces an immediate evolutionary survival adaptation cycle."""
+    from src.analytics.evolutionary_brain import evolutionary_brain
+    return evolutionary_brain.evaluate_and_evolve()
+
+
+@router.post("/watchdog/cleanup")
+def trigger_watchdog_cleanup():
+    """Executes an emergency leak-proof storage cleanup and expired lease sweep."""
+    from src.supervisor.resilient_watchdog import resilient_watchdog
+    storage_res = resilient_watchdog.cleanup_leak_proof_storage()
+    leases_recovered = resilient_watchdog.recover_expired_leases()
+    return {
+        "status": "SUCCESS",
+        "storage_cleaned": storage_res,
+        "orphaned_leases_recovered": leases_recovered,
     }
 

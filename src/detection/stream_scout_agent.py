@@ -244,12 +244,22 @@ class StreamScoutAgent:
         lang: str = "en",
     ) -> Dict[str, Any]:
         """
-        Uses Groq Scout Brain to construct a high-converting editorial plan:
-        - Viral Hook banner (top 15% text)
-        - Punchy title
-        - Engaging caption with hashtags
-        - Recommended section range
+        Uses Groq Scout Brain + Evolved Survival Strategy to construct a high-converting
+        editorial plan free of stale banned phrases, falling back to NicheCompetitorScout.
         """
+        cta_mandate = "Follow @hritiksingh_8 for daily GTA 6 madness!"
+        banned_list: List[str] = []
+        hook_style = "EXTREME SHOCK + QUESTION CURIOSITY GAP"
+        try:
+            from src.analytics.evolutionary_brain import EvolutionaryBrain
+            strat = EvolutionaryBrain().get_current_strategy() or {}
+            cta_mandate = strat.get("primary_cta") or cta_mandate
+            banned_list = list(strat.get("banned_copy_patterns") or [])
+            hook_style = strat.get("hook_style") or hook_style
+        except Exception:
+            pass
+
+        banned_str = f" Strictly FORBIDDEN cliché phrases: {', '.join(banned_list[:6])}." if banned_list else ""
         system_prompt = (
             "You are the GTA 6 Viral Hook and Trend Specialist for mobile short-form video (YouTube Shorts, Instagram Reels). "
             "Your output MUST be strictly JSON with keys: 'hook', 'title', 'caption', 'section_offset_sec'."
@@ -258,12 +268,14 @@ class StreamScoutAgent:
             f"Creator: {creator}\n"
             f"Stream Title: {title}\n"
             f"Language: {'Hindi' if lang == 'hi' else 'English'}\n"
-            f"Platform: Instagram Reels & YouTube Shorts\n\n"
+            f"Hook Direction: {hook_style}\n"
+            f"Mandatory Follower CTA in caption: {cta_mandate}\n"
+            f"Platform: Instagram Reels & YouTube Shorts\n{banned_str}\n\n"
             "Requirements:\n"
-            "1. 'hook': 4-8 words in ALL CAPS, packed with curiosity/shock emojis (e.g. 'IShowSpeed FIRST TIME IN GTA 6 💀🔥' or 'SPEED BROKE GTA 6 PHYSICS 😭😂').\n"
-            "2. 'title': Under 70 chars with #Shorts #GTA6.\n"
-            "3. 'caption': 2-3 high-retention lines highlighting the crazy moment + 10 viral GTA6 hashtags.\n"
-            "4. 'section_offset_sec': Integer recommended offset in seconds (e.g. 900 for 15 min mark).\n"
+            "1. 'hook': 4-6 punchy ALL-CAPS words highlighting the exact insane moment + 1-2 emojis.\n"
+            "2. 'title': Under 65 chars with #Shorts #GTA6.\n"
+            "3. 'caption': Specific 1-sentence reaction about the stream moment + the mandatory Follower CTA + 10 GTA6 gaming hashtags.\n"
+            "4. 'section_offset_sec': Integer recommended offset in seconds (e.g. 90 for short clip, 420 for VOD).\n"
             "Respond ONLY with valid JSON."
         )
 
@@ -274,7 +286,6 @@ class StreamScoutAgent:
 
         if res:
             try:
-                # Strip markdown code blocks if any
                 clean_res = res.strip()
                 if clean_res.startswith("```json"):
                     clean_res = clean_res[7:]
@@ -283,29 +294,40 @@ class StreamScoutAgent:
                 if clean_res.endswith("```"):
                     clean_res = clean_res[:-3]
                 parsed = json.loads(clean_res.strip())
+                hook_val = str(parsed.get("hook") or f"{creator.upper()} UNREAL GTA 6 MOMENT!").strip()
+                cap_val = str(parsed.get("caption") or "").strip()
+                if "hritiksingh_8" not in cap_val:
+                    cap_val = f"{cap_val}\n\n{cta_mandate}".strip()
                 return {
-                    "hook": parsed.get("hook", f"{creator.upper()} UNREAL MOMENT IN GTA 6 💀🔥"),
+                    "hook": hook_val,
                     "title": parsed.get("title", f"{creator} In GTA 6! #Shorts #GTA6"),
-                    "caption": parsed.get("caption", f"Unbelievable GTA 6 gameplay with {creator}! Watch till the end! #GTA6 #Gaming"),
-                    "section_offset_sec": int(parsed.get("section_offset_sec", 900)),
+                    "caption": cap_val,
+                    "section_offset_sec": int(parsed.get("section_offset_sec", 120)),
                 }
             except Exception as pe:
                 logger.warning(f"[SCOUT_AGENT] JSON parse fallback: {pe}")
 
-        # Fallback default
-        if lang == "hi":
+        # Evolved niche formula fallback (never static stale clichés)
+        try:
+            from src.analytics.niche_competitor_scout import NicheCompetitorScout
+            formula = NicheCompetitorScout().generate_viral_formula(
+                creator=creator,
+                hotspot_name=(title or "Vice City Chaos")[:45],
+                lang=lang,
+                banned_phrases=banned_list,
+            )
             return {
-                "hook": f"{creator.upper()} UNSEEN GTA 6 MOMENT 😱🔥",
-                "title": f"What happened with {creator} in GTA 6?! #Shorts #GTA6",
-                "caption": f"Wait for the ending... {creator} was not ready for this. 💀\n\nDid you expect this? Drop your thoughts in comments! 👇\n\n#GTA6 #ViceCity #GTA6Moments #GamingReels #IndianGaming #ViralGaming",
-                "section_offset_sec": 900,
+                "hook": formula["hook"],
+                "title": f"{creator} - {formula['hook'][:42]} #Shorts #GTA6",
+                "caption": formula["caption"],
+                "section_offset_sec": 120,
             }
-        else:
+        except Exception:
             return {
-                "hook": f"BRO WAS NOT READY 💀😭",
-                "title": f"Nobody expected this to happen in GTA 6 #Shorts #GTA6",
-                "caption": f"Watch till the end to see the full reaction... 🤯\n\nDid you see this coming? Drop a comment below! 👇\n\n#GTA6 #ViceCity #GamingMoments #ViralReels #GTA6Gameplay #Shorts",
-                "section_offset_sec": 900,
+                "hook": f"{creator.upper()} SECRET GTA 6 CLIP! 🔥",
+                "title": f"{creator} GTA 6 Moment #Shorts #GTA6",
+                "caption": f"{creator} just ran into pure chaos in Vice City! {cta_mandate}\n\n#GTA6 #ViceCity #GamingReels #PS5",
+                "section_offset_sec": 120,
             }
 
     def _inspect_stream(self, url: str) -> Dict[str, Any]:
@@ -319,8 +341,10 @@ class StreamScoutAgent:
             if cookies_cand.exists() and cookies_cand.stat().st_size > 0:
                 auth_args.extend(["--cookies", str(cookies_cand)])
 
-            cmd = ["yt-dlp", "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416", "--extractor-args", "youtube:player_client=android", "--dump-json", "--skip-download", "--no-warnings"] + auth_args + [url]
-            res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=15)
+            from src.core.safe_subprocess import resolve_binary, run_safe
+            ytdlp_bin = resolve_binary("yt-dlp")
+            cmd = [ytdlp_bin, "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416", "--extractor-args", "youtube:player_client=android", "--dump-json", "--skip-download", "--no-warnings"] + auth_args + [url]
+            res = run_safe(cmd, timeout_sec=18.0)
             if res.returncode == 0:
                 data = json.loads(res.stdout)
                 return {

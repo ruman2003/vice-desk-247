@@ -19,7 +19,10 @@ jobs:
   audit-pipeline:
     name: Hourly Health & Pipeline Stall Audit
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      issues: write
 
     steps:
       - name: Checkout Repository
@@ -35,6 +38,36 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
+          sudo chmod a+rx /usr/local/bin/yt-dlp
+
+      - name: Run Self-Learning & Token/Insights Verification Audit
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_ACCOUNT_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+          INSTAGRAM_USERNAME: ${{ secrets.INSTAGRAM_USERNAME }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
+          EXTRA_GROQ_SCOUT_KEY_1: ${{ secrets.EXTRA_GROQ_SCOUT_KEY_1 }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PUBLIC_HOST: "https://vice-desk-247-production.up.railway.app"
+          PRODUCTION_URL: "https://vice-desk-247-production.up.railway.app"
+        run: |
+          python scripts/self_learning_audit.py
+
+      - name: Upload Self-Learning Verification Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: self-learning-audit-report
+          path: |
+            data/self_audit_report.json
+            data/self_audit_report.md
+            data/full_verification_status.json
+            data/evolutionary_strategy.json
+          retention-days: 14
 
       - name: Run Hourly Supervisor Watchdog
         env:
@@ -44,7 +77,10 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PUBLIC_HOST: "https://vice-desk-247-production.up.railway.app"
+          PRODUCTION_URL: "https://vice-desk-247-production.up.railway.app"
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL || 'rudrapratapofficial2.0@gmail.com' }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_USER: ${{ secrets.SMTP_USER }}

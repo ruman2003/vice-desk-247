@@ -57,13 +57,25 @@ def start_autonomous_daemon():
         daemon_instance.start()
         supervisor_instance.start()
         supervisor_instance.send_startup_notification()
-        from src.supervisor.hierarchy import chief_supervisor_instance
-        chief_supervisor_instance.start()
+        try:
+            from src.supervisor.resilient_watchdog import resilient_watchdog
+            resilient_watchdog.start_background_janitor(interval_sec=900)
+        except Exception as w_err:
+            print(f"Resilient watchdog start note: {w_err}")
+        # Prevent two independent publisher engines colliding unless explicitly requested
+        if os.environ.get("ENABLE_CHIEF_SUPERVISOR", "false").lower() in ("true", "1", "yes"):
+            from src.supervisor.hierarchy import chief_supervisor_instance
+            chief_supervisor_instance.start()
 
 @app.on_event("shutdown")
 def stop_autonomous_daemon():
     daemon_instance.stop()
     supervisor_instance.stop()
+    try:
+        from src.supervisor.resilient_watchdog import resilient_watchdog
+        resilient_watchdog.stop_background_janitor()
+    except Exception:
+        pass
     from src.supervisor.hierarchy import chief_supervisor_instance
     chief_supervisor_instance.stop()
 

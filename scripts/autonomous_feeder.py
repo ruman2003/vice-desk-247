@@ -24,13 +24,15 @@ if hasattr(sys.stderr, "reconfigure"):
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
-# Load environment variables
+# Load environment variables without clobbering explicitly injected cloud env vars
 env_file = ROOT_DIR / ".env"
 if env_file.exists():
     for line in env_file.read_text(encoding="utf-8").splitlines():
         if "=" in line and not line.startswith("#"):
             k, _, v = line.partition("=")
-            os.environ[k.strip()] = v.strip().strip('"')
+            key = k.strip()
+            if key and key not in os.environ:
+                os.environ[key] = v.strip().strip('"')
 
 def ensure_youtube_cookies():
     """Unpacks YOUTUBE_COOKIES_BASE64 if present, guaranteeing authenticated cookies on cloud runners."""
@@ -53,13 +55,16 @@ def ensure_youtube_cookies():
 
 ensure_youtube_cookies()
 
+from src.config import settings
+from src.core.safe_subprocess import ProcessMutex
 from src.ingest.live_worker import LiveIngestWorker
+from src.publishing.media_host import resolve_public_base_url, upload_video_with_failover
 from src.publishing.publishers import InstagramPublisher
 from src.detection.first_time_ledger import FirstTimeLedger
 from src.detection.youtube_scavenger import YouTubeScavenger
 from src.notifications import FirstSuccessfulProjectAlertManager
 
-RAILWAY_BASE_URL = os.environ.get("PRODUCTION_URL", "https://vice-desk-intelligence-production.up.railway.app")
+RAILWAY_BASE_URL = resolve_public_base_url()
 
 # Curated High-Retention Viral Queue (Prioritized by Manus Research & View Velocity)
 VIRAL_MOMENTS_QUEUE = [
@@ -320,75 +325,22 @@ Streamer: 8bit Goldy
 
 def upload_video_to_public_host(video_path: Path) -> str:
     """
-    Uploads the rendered master video to public CDN for Meta Graph API ingest.
-    Uses native Python requests with automatic failover across multiple direct CDNs:
-      1. Uguu.se (Primary, fast byte-range video CDN)
-      2. TmpFiles.org (Secondary direct CDN)
-      3. Catbox.moe (Tertiary CDN)
-      4. Curl CLI fallback
-    Returns: direct public HTTP video URL.
+    Uploads rendered MP4 to Railway `/api/media/upload` or direct video CDNs (`uguu.se`,
+    `tmpfiles.org`, `catbox.moe`, `0x0.st`) with mandatory HTTP reachability verification.
     """
-    import requests
-    import shutil
-    import subprocess
+    from src.supervisor.resilient_watchdog import resilient_watchdog
 
-    print(f"[HOSTING] Uploading {video_path.name} to High-Speed Direct CDN...")
+    tunnel_url = resilient_watchdog.get_verified_public_video_url(video_path.name)
+    if "trycloudflare.com" in tunnel_url:
+        from src.publishing.media_host import verify_public_video_url
+        if verify_public_video_url(tunnel_url):
+            print(f"[HOSTING] Serving directly via Edge Tunnel: {tunnel_url}")
+            return tunnel_url
 
-    # 1. Primary CDN: uguu.se
-    try:
-        with open(video_path, "rb") as f:
-            resp = requests.post("https://uguu.se/upload", files={"files[]": f}, timeout=120)
-        if resp.status_code == 200:
-            data = resp.json()
-            if data.get("success") and data.get("files"):
-                direct_url = data["files"][0]["url"].replace("\\/", "/")
-                print(f"[HOSTING] Uguu CDN Upload SUCCESS: {direct_url}")
-                return direct_url
-        print(f"[HOSTING] Uguu status {resp.status_code}: {resp.text[:120]}")
-    except Exception as e:
-        print(f"[HOSTING] Uguu CDN note: {e}")
-
-    # 2. Secondary CDN: tmpfiles.org
-    try:
-        with open(video_path, "rb") as f:
-            resp = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": f}, timeout=120)
-        if resp.status_code == 200:
-            data = resp.json()
-            raw_url = data.get("data", {}).get("url")
-            if raw_url:
-                direct_url = raw_url.replace("tmpfiles.org/", "tmpfiles.org/dl/")
-                print(f"[HOSTING] TmpFiles CDN Upload SUCCESS: {direct_url}")
-                return direct_url
-    except Exception as te:
-        print(f"[HOSTING] TmpFiles CDN note: {te}")
-
-    # 3. Tertiary CDN: catbox.moe
-    try:
-        with open(video_path, "rb") as f:
-            resp = requests.post("https://catbox.moe/user/api.php", data={"reqtype": "fileupload"}, files={"fileToUpload": f}, timeout=120)
-        if resp.status_code == 200 and resp.text.startswith("http"):
-            direct_url = resp.text.strip()
-            print(f"[HOSTING] Catbox CDN Upload SUCCESS: {direct_url}")
-            return direct_url
-    except Exception as ce:
-        print(f"[HOSTING] Catbox CDN note: {ce}")
-
-    # 4. Fallback: Curl CLI (cross-platform Linux/Windows)
-    curl_bin = shutil.which("curl") or shutil.which("curl.exe")
-    if curl_bin:
-        try:
-            cmd = [curl_bin, "-s", "-F", f"files[]=@{video_path.resolve()}", "https://uguu.se/upload"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-            if res.returncode == 0:
-                data = json.loads(res.stdout)
-                if data.get("success") and data.get("files"):
-                    direct_url = data["files"][0]["url"].replace("\\/", "/")
-                    print(f"[HOSTING] CLI Curl Upload SUCCESS: {direct_url}")
-                    return direct_url
-        except Exception as cle:
-            print(f"[HOSTING] CLI Curl note: {cle}")
-
-    raise RuntimeError("All public hosting uploads failed")
+    verified_url = upload_video_with_failover(video_path, prefer_railway=True, verify=True)
+    if verified_url:
+        return verified_url
+    raise RuntimeError("All verified public hosting uploads failed")
 
 
 _RECENT_REELS_CACHE: Optional[List[Dict[str, Any]]] = None
@@ -396,18 +348,20 @@ _RECENT_REELS_CACHE_TIME: float = 0.0
 
 def is_already_on_instagram(ig_pub: InstagramPublisher, hook: str, headline: str, creator: str) -> bool:
     """
-    Checks recent reels on Instagram to strictly prevent duplicate publishes (cached 120s to optimize rate-limits).
-    Uses comprehensive stop-word filtering and exact subject noun matching to eliminate false-positives.
+    Checks recent reels on Instagram (`limit=60`, cached 120s) using BOTH opening hook text
+    and headline topic keywords so duplicates across repos (e.g., Live Insaan first reaction)
+    are reliably caught without false positives.
     """
     global _RECENT_REELS_CACHE, _RECENT_REELS_CACHE_TIME
     try:
         now = time.time()
         if _RECENT_REELS_CACHE is None or (now - _RECENT_REELS_CACHE_TIME) > 120.0:
-            _RECENT_REELS_CACHE = ig_pub.get_recent_reels(limit=40)
+            _RECENT_REELS_CACHE = ig_pub.get_recent_reels(limit=60)
             _RECENT_REELS_CACHE_TIME = now
         recent = _RECENT_REELS_CACHE or []
         clean = lambda s: re.sub(r"[^\w\s]", " ", (s or "").lower()).strip()
-        
+        norm_space = lambda s: " ".join(clean(s).split())
+
         stop = {
             "gta", "gta6", "gtavi", "6", "5", "in", "is", "a", "the", "and", "or", "of", "to",
             "first", "time", "with", "at", "for", "vice", "city", "gameplay", "graphics",
@@ -423,17 +377,31 @@ def is_already_on_instagram(ig_pub: InstagramPublisher, hook: str, headline: str
             "ke", "ko", "se", "me", "mein", "par", "bhi", "kar", "karo", "diya", "dekh", "dekho"
         }
 
+        norm_hook = norm_space(hook)
         hl_words = set(clean(headline).split()) - stop
+        hook_words = set(clean(hook).split()) - {"gta", "gta6", "6", "in", "the", "and", "for", "to"}
         c_words = set(clean(creator).split()) - {"gaming", "plays", "islive", "official", "games"}
 
         for r in recent:
-            c_cap = clean(r.get("caption") or "")
+            raw_cap = r.get("caption") or ""
+            first_line = next((ln for ln in raw_cap.splitlines() if ln.strip()), "")
+            norm_first = norm_space(first_line)
+            c_cap = clean(raw_cap)
             cap_words = set(c_cap.split())
 
-            # 1. Same creator match: ONLY a duplicate if specific subject words also match
+            # 0. Exact opening hook match (catches cross-repo duplicates immediately)
+            if norm_hook and len(norm_hook) >= 12 and norm_first:
+                if norm_hook == norm_first or norm_hook in norm_first or norm_first in norm_hook:
+                    return True
+
+            # 1. Same creator match on either headline tokens OR hook tokens
             if c_words and c_words.issubset(cap_words):
                 common_subject = hl_words.intersection(cap_words)
                 if len(common_subject) >= 3 or (hl_words and (len(common_subject) / len(hl_words)) >= 0.6):
+                    return True
+                first_words = set(clean(first_line).split()) - {"gta", "gta6", "6", "in", "the", "and", "for", "to"}
+                common_hook = (hook_words - c_words).intersection(first_words - c_words)
+                if len(common_hook) >= 2:
                     return True
 
             # 2. Strong headline topic match across any creator (>=4 distinctive non-stop content words)
@@ -448,27 +416,20 @@ def is_already_on_instagram(ig_pub: InstagramPublisher, hook: str, headline: str
 
 def select_dynamic_layout(creator: str, headline: str, category: str = "") -> str:
     """
-    Intelligently selects video framing layout based on content nature:
-    - Facecam Streamers (Carry, Techno Gamerz, Mythpat, Speed, Live Insaan, AS Gaming, RakaZone):
-      Uses 'split' (Top 35% facecam reaction + Bottom 65% gameplay) for high-energy streamer focus.
-    - Cinematic & Physics Moments (Destin, Onespot, MELOO, Shirrako, weather, hurricane, trailers):
-      Uses 'blur_fill' (16:9 gameplay centered + Gaussian blur background + kinetic zoom) for cinematic glory.
+    Intelligently selects video framing layout using content signatures + EvolutionaryBrain
+    canary exploration (`split` vs `blur_fill` vs `center_roi`).
     """
-    facecam_creators = {
-        "carryislive", "carryminati", "techno gamerz", "live insaan",
-        "mythpat", "ishowspeed", "speed", "as gaming", "rakazone gaming",
-        "ducky reloaded", "8bit goldy"
-    }
-    c_low = (creator or "").lower()
-    hl_low = (headline or "").lower()
-    cat_low = (category or "").lower()
-
-    is_streamer = any(fc in c_low for fc in facecam_creators)
-    is_pure_gameplay = any(k in hl_low or k in cat_low for k in ["trailer", "graphics", "comparison", "weather", "hurricane", "alligator", "shark", "underwater"])
-
-    if is_streamer and not is_pure_gameplay:
+    is_pure_gameplay = any(
+        k in (headline or "").lower() or k in (category or "").lower()
+        for k in ["trailer", "graphics", "comparison", "weather", "hurricane", "alligator", "shark", "underwater"]
+    )
+    if is_pure_gameplay:
+        return "blur_fill"
+    try:
+        from src.analytics.evolutionary_brain import evolutionary_brain
+        return evolutionary_brain.choose_layout_mode(creator=creator, category=category)
+    except Exception:
         return "split"
-    return "blur_fill"
 
 
 def prune_supabase_storage(ledger: FirstTimeLedger, max_days: int = 30):
@@ -611,61 +572,98 @@ Streamer: {creator}
     sz_mb = video_file.stat().st_size / (1024 * 1024)
     print(f"[RENDER] Complete in {time.time()-t0:.1f}s! Master file: {video_file} ({sz_mb:.2f} MB)")
 
-    # 3. Host video on public CDN
-    print(f"[HOSTING] Uploading master video to CDN...")
-    public_url = upload_video_to_public_host(video_file)
-
-    # 4. Publish to Instagram Reels
-    print(f"[PUBLISH] Publishing to Instagram Reels (@{ig_pub.verify_credentials().get('username')})...")
-    account_id = os.environ.get("INSTAGRAM_ACCOUNT_ID", "17841467596649798")
-
-    container_id = ig_pub.create_reel_container(
-        video_url=public_url,
-        caption=caption,
-        account_ref=account_id
-    )
-    print(f"[PUBLISH] Reels container created: {container_id}")
-
-    print("[PUBLISH] Waiting for Meta media decoding...")
-    ig_pub.poll_container_status(container_id=container_id, max_attempts=30, delay_sec=8.0)
-    print("[PUBLISH] Container finished processing!")
-
-    pub_res = ig_pub.publish_container(container_id=container_id, account_ref=account_id)
-    media_id = pub_res.get("remote_id")
-    print(f"[PUBLISH] Published to Instagram! Media ID: {media_id}")
-
-    # Fetch permalink
-    time.sleep(3)
-    tok = ig_pub.access_token
-    p_url = f"https://graph.facebook.com/v19.0/{media_id}?fields=permalink,shortcode&access_token={tok}"
     permalink = None
-    try:
-        req = urllib.request.Request(p_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=12) as r:
-            p_data = json.loads(r.read().decode())
-            permalink = p_data.get("permalink")
-    except Exception as pe:
-        permalink = f"https://www.instagram.com/reel/{media_id}/"
-
-    print(f"\n" + "*" * 60)
-    print(f"🎉 NEW REEL LIVE: {permalink}")
-    print(f"*" * 60)
-
-    # Check YouTube upload status
+    media_id = None
     yt_info = res.get("youtube_publish")
-    if yt_info and yt_info.get("video_url"):
-        print(f"🎬 NEW YOUTUBE SHORT LIVE: {yt_info.get('video_url')}")
+    try:
+        # 3. Host video on verified public CDN with failover
+        print("[HOSTING] Uploading master video to verified CDN...")
+        public_url = upload_video_to_public_host(video_file)
 
-    # Check and publish to Instagram Stories for top viral moments
-    if moment.get("priority", 0) >= 90 or moment.get("share_to_story", True):
+        # 4. Publish to Instagram Reels
+        print(f"[PUBLISH] Publishing to Instagram Reels (@{ig_pub.verify_credentials().get('username')})...")
+        account_id = os.environ.get("INSTAGRAM_ACCOUNT_ID", "17841467596649798")
+
         try:
-            print(f"[STORY] Sharing top-tier edit to Instagram Stories...")
-            story_cid = ig_pub.create_story_container(video_url=public_url, account_ref=account_id)
-            ig_pub.poll_container_status(container_id=story_cid, max_attempts=15, delay_sec=6.0)
-            story_res = ig_pub.publish_container(container_id=story_cid, account_ref=account_id)
-            print(f"📸 NEW INSTAGRAM STORY LIVE! Media ID: {story_res.get('remote_id')}")
-        except Exception as se:
-            print(f"[STORY] Story publish notice (non-fatal): {se}")
+            from src.analytics.evolutionary_brain import evolutionary_brain
+            evo_strat = evolutionary_brain.get_current_strategy()
+            primary_cta = evo_strat.get("primary_cta", "Follow @hritiksingh_8 for daily GTA 6 madness!")
+            if "@hritiksingh_8" not in caption:
+                caption = f"{caption.rstrip()}\n\n{primary_cta}"
+        except Exception as ce:
+            print(f"[EVO_BRAIN] CTA injection note: {ce}")
+
+        container_id = ig_pub.create_reel_container(
+            video_url=public_url,
+            caption=caption,
+            account_ref=account_id,
+        )
+        print(f"[PUBLISH] Reels container created: {container_id}")
+
+        print("[PUBLISH] Waiting for Meta media decoding...")
+        ig_pub.poll_container_status(container_id=container_id, max_attempts=30, delay_sec=8.0)
+        print("[PUBLISH] Container finished processing!")
+
+        pub_res = ig_pub.publish_container(container_id=container_id, account_ref=account_id)
+        media_id = pub_res.get("remote_id")
+        print(f"[PUBLISH] Published to Instagram! Media ID: {media_id}")
+
+        time.sleep(3)
+        tok = ig_pub.access_token
+        p_url = f"https://graph.facebook.com/v19.0/{media_id}?fields=permalink,shortcode&access_token={tok}"
+        try:
+            req = urllib.request.Request(p_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=12) as r:
+                p_data = json.loads(r.read().decode())
+                permalink = p_data.get("permalink") or f"https://www.instagram.com/reel/{media_id}/"
+        except Exception:
+            permalink = f"https://www.instagram.com/reel/{media_id}/"
+
+        print(f"\n" + "*" * 60)
+        print(f"NEW REEL LIVE: {permalink}")
+        print("*" * 60)
+
+        if yt_info and yt_info.get("video_url"):
+            print(f"NEW YOUTUBE SHORT LIVE: {yt_info.get('video_url')}")
+
+        # Story cross-post for top viral moments
+        if moment.get("priority", 0) >= 90 or moment.get("share_to_story", True):
+            try:
+                print("[STORY] Sharing top-tier edit to Instagram Stories...")
+                story_cid = ig_pub.create_story_container(video_url=public_url, account_ref=account_id)
+                ig_pub.poll_container_status(container_id=story_cid, max_attempts=20, delay_sec=6.0)
+                story_res = ig_pub.publish_container(container_id=story_cid, account_ref=account_id)
+                print(f"NEW INSTAGRAM STORY LIVE! Media ID: {story_res.get('remote_id')}")
+            except Exception as se:
+                print(f"[STORY] Story publish notice (non-fatal): {se}")
+
+        # Record creative DNA genome for closed-loop Insights attribution
+        try:
+            from src.analytics.evolutionary_brain import EvolutionaryBrain
+            EvolutionaryBrain.record_content_genome(
+                creator=creator,
+                category=moment.get("category", "VIRAL_MOMENT"),
+                headline=headline,
+                hook_text=res.get("hook") or hook,
+                layout_mode=layout,
+                subtitle_preset=res.get("subtitle_preset", "viral_gold"),
+                target_duration_sec=int(res.get("target_duration_sec") or 30),
+                actual_duration_sec=float(res.get("duration_ms", 0)) / 1000.0,
+                words_count=int(res.get("words_count") or 0),
+                caption=caption,
+                ig_media_id=str(media_id) if media_id else None,
+                permalink=permalink,
+                yt_video_id=(yt_info or {}).get("remote_id"),
+                generation=int(res.get("strategy_generation") or 1),
+            )
+        except Exception as ge:
+            print(f"[GENOME] Record note: {ge}")
+    finally:
+        # LEAK-PROOF DISK SAFETY: Always reclaim rendered MP4 after social handoff or failure
+        try:
+            video_file.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     # Record in ledger
     if event_id:
@@ -712,101 +710,86 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
     alert_mgr = FirstSuccessfulProjectAlertManager()
     failure_log: List[Dict[str, Any]] = []
 
-    auth = ig_pub.verify_credentials()
-    if not auth.get("valid"):
-        err_text = f"Instagram authentication failed: {auth.get('message')}"
-        print(f"[FATAL] {err_text}")
-        alert_mgr.send_failure_alert(
-            topic="Instagram Authentication Failed",
-            error_message=f"{err_text}. Please refresh the Meta Graph API access token in GitHub Secrets.",
-            details={"account_id": os.getenv("INSTAGRAM_ACCOUNT_ID")}
-        )
-        sys.exit(1)
-    print(f"[AUTH] Instagram connected: @{auth.get('username')}")
+    mutex: Optional[ProcessMutex] = None
+    if not single_run:
+        mutex = ProcessMutex(ROOT_DIR / "data" / "autonomous_feeder.lock")
+        if not mutex.acquire():
+            print("[MUTEX] Another continuous autonomous_feeder instance is already running. Exiting cleanly.")
+            return
 
-    # Prune Supabase PostgreSQL storage to ensure it stays <15 MB (<3% of 500 MB free tier)
-    prune_supabase_storage(ledger, max_days=30)
+    try:
+        auth = ig_pub.verify_credentials()
+        if not auth.get("valid"):
+            err_text = f"Instagram authentication failed: {auth.get('message')}"
+            print(f"[FATAL] {err_text}")
+            alert_mgr.send_failure_alert(
+                topic="Instagram Authentication Failed",
+                error_message=f"{err_text}. Please refresh the Meta Graph API access token in GitHub Secrets.",
+                details={"account_id": os.getenv("INSTAGRAM_ACCOUNT_ID")}
+            )
+            sys.exit(1)
+        print(f"[AUTH] Instagram connected: @{auth.get('username')}")
 
-    published_count = 0
-    cycle_index = 0
-    render_attempts = 0
-    total_evaluations = 0
-    MAX_RENDER_ATTEMPTS = 3
-    MAX_EVALUATIONS = 25
-    skipped_or_failed_items: Set[str] = set()
-
-    while True:
-        cycle_index += 1
-        total_evaluations += 1
-        moment = None
-
-        if cycle_index % 3 == 0:
-            prune_local_disk_cache(max_age_hours=18)
-            prune_supabase_storage(ledger, max_days=30)
-
-        if single_run and total_evaluations > MAX_EVALUATIONS:
-            print(f"[EXIT] Single run candidate evaluation limit reached ({total_evaluations-1} evaluated).")
-            if published_count == 0:
-                alert_mgr.send_failure_alert(
-                    topic="No Candidate Available in Cloud Run",
-                    error_message=f"The autonomous pipeline evaluated {total_evaluations-1} candidates but none could be published.",
-                    details={"evaluations": total_evaluations, "failure_log": failure_log}
-                )
-                sys.exit(1)
-            break
-
-        # 1. First priority: Check Supabase database backlog
+        # Seed / evolve initial strategy before publishing
         try:
-            db_event = ledger.get_next_scheduled_event()
-            if db_event:
-                item_key = f"{db_event.get('creator')}:{db_event.get('stream_url')}:{db_event.get('section_range', '')}"
-                if item_key in skipped_or_failed_items:
-                    db_event = None
-                elif is_already_on_instagram(ig_pub, db_event.get("viral_hook", ""), db_event.get("headline", ""), db_event.get("creator", "")):
-                    print(f"[SKIP] DB Event '{db_event.get('headline')}' is already on Instagram! Skipping.")
-                    try:
-                        ledger.update_event_status(db_event["id"], "SKIPPED_DEDUP", None)
-                    except Exception:
-                        pass
-                    skipped_or_failed_items.add(item_key)
-                    db_event = None
-                else:
-                    moment = {
-                        "id": db_event.get("id"),
-                        "creator": db_event.get("creator", "Rockstar Games"),
-                        "category": db_event.get("category", "VIRAL_MOMENT"),
-                        "headline": db_event.get("headline", "GTA 6 Gameplay"),
-                        "stream_url": db_event.get("stream_url", ""),
-                        "section_range": db_event.get("section_range") or "*00:01:00-00:02:10",
-                        "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
-                        "caption": (db_event.get("metadata") or {}).get("caption"),
-                    }
-                    print(f"[LEDGER] Retrieved high-priority event from database: {moment['headline']} ({moment['creator']})")
-        except Exception as de:
-            print(f"[LEDGER] Database query notice: {de}")
+            from src.analytics.evolutionary_brain import EvolutionaryBrain
+            evo_init = EvolutionaryBrain().evaluate_and_evolve(force_competitor_refresh=False)
+            print(f"[EVOLUTION] Startup Vitality={evo_init.get('vitality_score')}/100 ({evo_init.get('status')}), TargetDur={evo_init.get('active_strategy', {}).get('target_duration_sec')}s")
+        except Exception as ee:
+            print(f"[EVOLUTION] Startup evolution note: {ee}")
 
-        # 2. Second priority: Curated VIRAL_MOMENTS_QUEUE
-        if not moment:
-            for item in VIRAL_MOMENTS_QUEUE:
-                item_key = f"{item['creator']}:{item['stream_url']}:{item.get('section_range', '')}"
-                if item_key in skipped_or_failed_items:
-                    continue
-                if not is_already_on_instagram(ig_pub, item["viral_hook"], item["headline"], item["creator"]):
-                    moment = item
-                    break
-                else:
-                    skipped_or_failed_items.add(item_key)
+        # Prune Supabase PostgreSQL storage to ensure it stays <15 MB (<3% of 500 MB free tier)
+        prune_supabase_storage(ledger, max_days=30)
 
-        # 3. Third priority: Autonomous YouTube Scavenger discovery
-        if not moment:
-            print("[SCAVENGER] Backlog exhausted. Scavenging new viral GTA 6 moments from YouTube...")
+        published_count = 0
+        cycle_index = 0
+        render_attempts = 0
+        total_evaluations = 0
+        MAX_RENDER_ATTEMPTS = 3
+        MAX_EVALUATIONS = 25
+        skipped_or_failed_items: Set[str] = set()
+
+        while True:
+            cycle_index += 1
+            total_evaluations += 1
+            moment = None
+
+            if cycle_index % 3 == 0:
+                prune_local_disk_cache(max_age_hours=18)
+                prune_supabase_storage(ledger, max_days=30)
+                try:
+                    from src.analytics.evolutionary_brain import EvolutionaryBrain
+                    EvolutionaryBrain().evaluate_and_evolve(force_competitor_refresh=False)
+                except Exception as evo_loop_err:
+                    print(f"[EVOLUTION] Periodic evolution note: {evo_loop_err}")
+
+            if single_run and total_evaluations > MAX_EVALUATIONS:
+                print(f"[EXIT] Single run candidate evaluation limit reached ({total_evaluations-1} evaluated).")
+                if published_count == 0:
+                    alert_mgr.send_failure_alert(
+                        topic="No Candidate Available in Cloud Run",
+                        error_message=f"The autonomous pipeline evaluated {total_evaluations-1} candidates but none could be published.",
+                        details={"evaluations": total_evaluations, "failure_log": failure_log}
+                    )
+                    sys.exit(1)
+                break
+
+            # 1. First priority: Check Supabase database backlog
             try:
-                scavenger.scavenge_and_queue_viral_moments(max_new_events=8)
-                time.sleep(2)
                 db_event = ledger.get_next_scheduled_event()
                 if db_event:
                     item_key = f"{db_event.get('creator')}:{db_event.get('stream_url')}:{db_event.get('section_range', '')}"
-                    if item_key not in skipped_or_failed_items and not is_already_on_instagram(ig_pub, db_event.get("viral_hook", ""), db_event.get("headline", ""), db_event.get("creator", "")):
+                    if item_key in skipped_or_failed_items:
+                        db_event = None
+                    elif is_already_on_instagram(ig_pub, db_event.get("viral_hook", ""), db_event.get("headline", ""), db_event.get("creator", "")):
+                        print(f"[SKIP] DB Event '{db_event.get('headline')}' is already on Instagram! Skipping.")
+                        try:
+                            ledger.update_event_status(db_event["id"], "SKIPPED_DEDUP", None)
+                        except Exception:
+                            pass
+                        skipped_or_failed_items.add(item_key)
+                        db_event = None
+                    else:
                         moment = {
                             "id": db_event.get("id"),
                             "creator": db_event.get("creator", "Rockstar Games"),
@@ -817,94 +800,138 @@ def run_continuous_feeder(single_run: bool = False, interval_sec: int = 900):
                             "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
                             "caption": (db_event.get("metadata") or {}).get("caption"),
                         }
-            except Exception as se:
-                print(f"[SCAVENGER] Scavenge notice: {se}")
+                        print(f"[LEDGER] Retrieved high-priority event from database: {moment['headline']} ({moment['creator']})")
+            except Exception as de:
+                print(f"[LEDGER] Database query notice: {de}")
 
-        if not moment:
-            if single_run:
-                print("[EXIT] All candidate moments evaluated or already live on Instagram.")
-                if published_count == 0:
-                    alert_mgr.send_failure_alert(
-                        topic="No Unposted Candidate Available in Cloud Run",
-                        error_message="The autonomous pipeline checked all candidates and database events but all are either already published or unavailable.",
-                        details={"total_evaluations": total_evaluations, "failure_log": failure_log}
-                    )
-                    sys.exit(1)
-                break
-            print(f"[IDLE] No new moments ready. Sleeping 60s (Cycle {cycle_index})...")
-            time.sleep(60)
-            continue
-
-        try:
-            permalink = run_pipeline_cycle(moment, ig_pub, worker, ledger)
-            if permalink:
-                published_count += 1
-                print(f"[STATUS] Total reels published in this session: {published_count}")
-                if single_run:
-                    print("[EXIT] Single run succeeded! Reel is live on Instagram. Exiting.")
-                    break
-                print(f"[PACING] Sleeping {interval_sec}s before next release to maintain high engagement...")
-                time.sleep(interval_sec)
-            else:
-                # If skipped or QC failed, mark key so feeder advances
-                item_key = f"{moment.get('creator')}:{moment.get('stream_url')}:{moment.get('section_range', '')}"
-                skipped_or_failed_items.add(item_key)
-                if moment.get("_is_duplicate"):
-                    print(f"[FEEDER] Marked duplicate past '{moment.get('headline')}'. Evaluating next moment...")
-                else:
-                    render_attempts += 1
-                    last_err = moment.get("_last_error", "QC failed, video unavailable, or rendering error")
-                    failure_log.append({
-                        "creator": moment.get("creator"),
-                        "headline": moment.get("headline"),
-                        "reason": last_err
-                    })
-                    print(f"[FEEDER] Advancing past '{moment.get('headline')}'. Reason: {last_err}. Evaluating next queued moment...")
-                    if single_run and render_attempts >= MAX_RENDER_ATTEMPTS:
-                        print(f"[EXIT] Single run attempted {render_attempts} renders without successful publishing.")
-                        if published_count == 0:
-                            alert_mgr.send_failure_alert(
-                                topic="Rendering Attempts Exceeded Without Publishing",
-                                error_message=f"The pipeline attempted {render_attempts} video renders in this slot, but none passed QC or published successfully.",
-                                details={"failure_log": failure_log}
-                            )
-                            sys.exit(1)
+            # 2. Second priority: Curated VIRAL_MOMENTS_QUEUE
+            if not moment:
+                for item in VIRAL_MOMENTS_QUEUE:
+                    item_key = f"{item['creator']}:{item['stream_url']}:{item.get('section_range', '')}"
+                    if item_key in skipped_or_failed_items:
+                        continue
+                    if not is_already_on_instagram(ig_pub, item["viral_hook"], item["headline"], item["creator"]):
+                        moment = item
                         break
-                time.sleep(2)
-        except Exception as e:
-            print(f"[ERROR] Cycle failed for {moment.get('headline')}: {e}")
-            import traceback
-            traceback.print_exc()
-            failure_log.append({
-                "creator": moment.get("creator") if moment else "Unknown",
-                "headline": moment.get("headline") if moment else "Unknown",
-                "error": str(e)
-            })
-            if single_run:
-                print("[EXIT] Stopping on exception in single run mode.")
-                if published_count == 0:
-                    creator_tag = moment.get('creator') if moment else 'Unknown'
-                    alert_mgr.send_failure_alert(
-                        topic=f"Pipeline Exception - {creator_tag}",
-                        error_message=f"Unhandled exception during autonomous reel cycle: {str(e)}",
-                        details={
-                            "creator": moment.get("creator") if moment else "",
-                            "headline": moment.get("headline") if moment else "",
-                            "traceback": traceback.format_exc()[:400],
-                            "failure_log": failure_log
-                        }
-                    )
-                    sys.exit(1)
-                break
-            time.sleep(15)
+                    else:
+                        skipped_or_failed_items.add(item_key)
 
-    if single_run and published_count == 0:
-        alert_mgr.send_failure_alert(
-            topic="Scheduled Slot Ended with 0 Reels Published",
-            error_message="The autonomous cloud cycle completed without releasing a reel to Instagram.",
-            details={"failure_log": failure_log, "single_run_attempts": single_run_attempts}
-        )
-        sys.exit(1)
+            # 3. Third priority: Autonomous YouTube Scavenger discovery
+            if not moment:
+                print("[SCAVENGER] Backlog exhausted. Scavenging new viral GTA 6 moments from YouTube...")
+                try:
+                    scavenger.scavenge_and_queue_viral_moments(max_new_events=8)
+                    time.sleep(2)
+                    db_event = ledger.get_next_scheduled_event()
+                    if db_event:
+                        item_key = f"{db_event.get('creator')}:{db_event.get('stream_url')}:{db_event.get('section_range', '')}"
+                        if item_key not in skipped_or_failed_items and not is_already_on_instagram(ig_pub, db_event.get("viral_hook", ""), db_event.get("headline", ""), db_event.get("creator", "")):
+                            moment = {
+                                "id": db_event.get("id"),
+                                "creator": db_event.get("creator", "Rockstar Games"),
+                                "category": db_event.get("category", "VIRAL_MOMENT"),
+                                "headline": db_event.get("headline", "GTA 6 Gameplay"),
+                                "stream_url": db_event.get("stream_url", ""),
+                                "section_range": db_event.get("section_range") or "*00:01:00-00:02:10",
+                                "viral_hook": db_event.get("viral_hook") or "WAIT FOR THE ENDING 💀🔥",
+                                "caption": (db_event.get("metadata") or {}).get("caption"),
+                            }
+                except Exception as se:
+                    print(f"[SCAVENGER] Scavenge notice: {se}")
+
+            if not moment:
+                if single_run:
+                    print("[EXIT] All candidate moments evaluated or already live on Instagram.")
+                    if published_count == 0:
+                        alert_mgr.send_failure_alert(
+                            topic="No Unposted Candidate Available in Cloud Run",
+                            error_message="The autonomous pipeline checked all candidates and database events but all are either already published or unavailable.",
+                            details={"total_evaluations": total_evaluations, "failure_log": failure_log}
+                        )
+                        sys.exit(1)
+                    break
+                print(f"[IDLE] No new moments ready. Sleeping 60s (Cycle {cycle_index})...")
+                time.sleep(60)
+                continue
+
+            try:
+                permalink = run_pipeline_cycle(moment, ig_pub, worker, ledger)
+                if permalink:
+                    published_count += 1
+                    print(f"[STATUS] Total reels published in this session: {published_count}")
+                    if single_run:
+                        try:
+                            from src.analytics.evolutionary_brain import EvolutionaryBrain
+                            evo_end = EvolutionaryBrain().evaluate_and_evolve(force_competitor_refresh=False)
+                            print(f"[EVOLUTION] Post-publish Vitality={evo_end.get('vitality_score')}/100 ({evo_end.get('status')})")
+                        except Exception:
+                            pass
+                        print("[EXIT] Single run succeeded! Reel is live on Instagram. Exiting.")
+                        break
+                    print(f"[PACING] Sleeping {interval_sec}s before next release to maintain high engagement...")
+                    time.sleep(interval_sec)
+                else:
+                    item_key = f"{moment.get('creator')}:{moment.get('stream_url')}:{moment.get('section_range', '')}"
+                    skipped_or_failed_items.add(item_key)
+                    if moment.get("_is_duplicate"):
+                        print(f"[FEEDER] Marked duplicate past '{moment.get('headline')}'. Evaluating next moment...")
+                    else:
+                        render_attempts += 1
+                        last_err = moment.get("_last_error", "QC failed, video unavailable, or rendering error")
+                        failure_log.append({
+                            "creator": moment.get("creator"),
+                            "headline": moment.get("headline"),
+                            "reason": last_err
+                        })
+                        print(f"[FEEDER] Advancing past '{moment.get('headline')}'. Reason: {last_err}. Evaluating next queued moment...")
+                        if single_run and render_attempts >= MAX_RENDER_ATTEMPTS:
+                            print(f"[EXIT] Single run attempted {render_attempts} renders without successful publishing.")
+                            if published_count == 0:
+                                alert_mgr.send_failure_alert(
+                                    topic="Rendering Attempts Exceeded Without Publishing",
+                                    error_message=f"The pipeline attempted {render_attempts} video renders in this slot, but none passed QC or published successfully.",
+                                    details={"failure_log": failure_log}
+                                )
+                                sys.exit(1)
+                            break
+                    time.sleep(2)
+            except Exception as e:
+                print(f"[ERROR] Cycle failed for {moment.get('headline')}: {e}")
+                import traceback
+                traceback.print_exc()
+                failure_log.append({
+                    "creator": moment.get("creator") if moment else "Unknown",
+                    "headline": moment.get("headline") if moment else "Unknown",
+                    "error": str(e)
+                })
+                if single_run:
+                    print("[EXIT] Stopping on exception in single run mode.")
+                    if published_count == 0:
+                        creator_tag = moment.get('creator') if moment else 'Unknown'
+                        alert_mgr.send_failure_alert(
+                            topic=f"Pipeline Exception - {creator_tag}",
+                            error_message=f"Unhandled exception during autonomous reel cycle: {str(e)}",
+                            details={
+                                "creator": moment.get("creator") if moment else "",
+                                "headline": moment.get("headline") if moment else "",
+                                "traceback": traceback.format_exc()[:400],
+                                "failure_log": failure_log
+                            }
+                        )
+                        sys.exit(1)
+                    break
+                time.sleep(15)
+
+        if single_run and published_count == 0:
+            alert_mgr.send_failure_alert(
+                topic="Scheduled Slot Ended with 0 Reels Published",
+                error_message="The autonomous cloud cycle completed without releasing a reel to Instagram.",
+                details={"failure_log": failure_log, "render_attempts": render_attempts}
+            )
+            sys.exit(1)
+    finally:
+        if mutex:
+            mutex.release()
 
 
 if __name__ == "__main__":

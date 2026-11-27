@@ -52,13 +52,17 @@ class VideoRenderer:
             ass_subtitle_path=ass_subtitle_path,
         )
 
+        from src.core.safe_subprocess import run_safe
+
         try:
             with _RENDER_GLOBAL_SEMAPHORE:
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+                res = run_safe(cmd, timeout_sec=float(timeout_sec), raise_on_timeout=True)
             if res.returncode != 0:
                 raise RenderError(f"FFmpeg failed with exit code {res.returncode}: {res.stderr}")
-        except subprocess.TimeoutExpired:
+        except (TimeoutError, subprocess.TimeoutExpired):
             raise RenderError(f"Rendering timed out after {timeout_sec} seconds")
+        except RenderError:
+            raise
         except Exception as e:
             raise RenderError(f"Rendering execution failed: {e}")
 
