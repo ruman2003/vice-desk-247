@@ -1,5 +1,8 @@
 .git
 .gitignore
+.env
+*.env
+railway_vars.json
 .pytest_cache
 __pycache__
 *.pyc
@@ -8,14 +11,9 @@ bin/
 data/temp/*
 data/media/*
 data/rendered/*
+data/*.mp4
+data/*.ass
+data/*.lock
 data/platform.db*
 data/public_url.txt
 *.log
-data/rendered/render-04517a05.mp4
-data/rendered/render-346e8cc2.mp4
-data/rendered/render-42972d53.mp4
-data/rendered/render-a7c1a169.mp4
-data/rendered/render-c184a0b7.mp4
-data/rendered/render-f65609e1.mp4
-data/rendered/render-fb8f250c.mp4
-data/rendered/test_advanced_edit.mp4
